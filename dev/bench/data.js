@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796068863491,
+  "lastUpdate": 1796072647331,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -558,6 +558,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 43.109,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "William Patton",
+            "username": "pattonw",
+            "email": "wllmpttn24@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "a22220f1e1854ab8392633755364b07d8a14aef7",
+          "message": "Bump version to 2.2.0 (#113)\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-11-30T20:57:00Z",
+          "url": "https://github.com/e11bio/volara/commit/a22220f1e1854ab8392633755364b07d8a14aef7"
+        },
+        "date": 1796072628988,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 1271.51,
+            "range": "± 29.351",
+            "unit": "ms",
+            "extra": "interpreter startup 18.6 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 55.939,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
