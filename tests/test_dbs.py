@@ -285,24 +285,19 @@ def test_csr_opens_a_store_without_the_default_attributes(tmp_path):
     be there; creating a store still gives it the defaults."""
     import numpy as np
     from funlib.persistence.graphs import CSRGraphDataBase
-    from funlib.persistence.types import Vec
 
     from volara.dbs import CSR
 
     path = tmp_path / "bare.csr"
-    bare = CSRGraphDataBase(
+    CSRGraphDataBase.from_arrays(
         path,
-        mode="w",
-        node_attrs={"position": Vec(float, 3)},
-        edge_attrs={"adj_weight": "float32"},
+        np.array([1, 2], dtype=np.uint64),
+        {"position": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])},
+        np.array([1], dtype=np.uint64),
+        np.array([2], dtype=np.uint64),
+        {"adj_weight": np.array([0.5], dtype=np.float32)},
         cell_size=10.0,
-    )
-    with bare.bulk_write_mode():
-        bare.write_node_arrays(
-            np.array([1, 2], dtype=np.uint64),
-            position=np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]),
-        )
-        bare.write_edge_arrays(np.array([1]), np.array([2]), adj_weight=np.array([0.5]))
+    ).close()
 
     for mode in ("r", "r+"):
         provider = CSR(path=path).open(mode)
@@ -318,3 +313,59 @@ def test_csr_opens_a_store_without_the_default_attributes(tmp_path):
     created = CSR(path=tmp_path / "new.csr").open("w")
     assert sorted(created.node_attrs) == ["filtered", "position", "size"]
     assert sorted(created.edge_attrs) == ["distance"]
+
+
+def test_csr_extra_fields_are_written_and_read_beside_the_graph(tmp_path):
+    """`extra_fields` names directories of node attributes outside the graph.
+    The first write creates an attribute from the array; the graph itself is
+    read-only through such a handle and its directory is not changed."""
+    import numpy as np
+    from funlib.persistence.graphs import CSRGraphDataBase
+    from funlib.persistence.graphs.csr_graph_database import GraphIsReadOnly
+
+    from volara.dbs import CSR
+
+    path = tmp_path / "rag.csr"
+    ids = np.array([3, 1, 2], dtype=np.uint64)
+    CSRGraphDataBase.from_arrays(
+        path,
+        ids,
+        {"position": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]])},
+        np.array([1], dtype=np.uint64),
+        np.array([2], dtype=np.uint64),
+        {"adj_weight": np.array([0.5], dtype=np.float32)},
+        cell_size=10.0,
+    ).close()
+    before = sorted(p.name for p in path.rglob("*"))
+
+    db = CSR(path=path, extra_fields=tmp_path / "model-a")
+    assert CSR.model_validate_json(db.model_dump_json()) == db
+    with pytest.raises(ValueError, match="holds no extra node attributes"):
+        db.open("r")
+    embedding = np.arange(12, dtype=np.float32).reshape(3, 4)
+    provider = db.open("r+")
+    provider.write_node_arrays(ids, embedding=embedding)
+    with pytest.raises(GraphIsReadOnly):
+        provider.write_edge_arrays(np.array([1]), np.array([3]))
+    assert sorted(p.name for p in path.rglob("*")) == before
+
+    nodes, _ = db.open("r").read_arrays(node_attrs=["embedding"], edge_attrs=[])
+    assert nodes["embedding"].dtype == np.float32
+    np.testing.assert_array_equal(
+        nodes["embedding"][np.argsort(nodes["id"])], embedding[np.argsort(ids)]
+    )
+    # the defaults the graph lacks are not created as extra attributes
+    assert sorted(db.open("r+").node_attrs) == ["embedding", "position"]
+
+    # several directories; each attribute is read from the one that holds it
+    second = CSR(path=path, extra_fields=tmp_path / "model-b")
+    second.open("r+").write_node_arrays(ids, label=np.array([7, 8, 9]))
+    both = CSR(path=path, extra_fields=[tmp_path / "model-a", tmp_path / "model-b"])
+    assert sorted(both.open("r").node_attrs) == ["embedding", "label", "position"]
+
+    # extra fields belong to a graph that exists
+    with pytest.raises(ValueError, match="extra_fields belong to a graph that exists"):
+        db.open("w")
+    # dropping the graph leaves them alone
+    db.drop()
+    assert not path.exists() and (tmp_path / "model-a" / "meta.json").exists()

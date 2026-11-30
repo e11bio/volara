@@ -17,12 +17,6 @@ Databases
 .. automodule:: volara.dbs
     :members:
 
-Node Arrays
-===========
-
-.. automodule:: volara.node_arrays
-    :members:
-
 Datasets
 ========
 

@@ -11,7 +11,6 @@ from funlib.persistence.graphs import CSRGraphDataBase
 from pydantic import Field, model_validator
 
 from ..dbs import CSR, GraphProvider, PostgreSQL, SQLite
-from ..node_arrays import NodeArrays, NodeArraysReader
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
 
@@ -54,25 +53,32 @@ class EdgeSimilarity(BlockwiseTask):
     Score the edges of a graph by the similarity of the vectors of their two
     nodes, reading the graph alone: no voxel array is opened.
 
-    The vectors are a node attribute kept beside the graph in a
-    :class:`~volara.node_arrays.NodeArrays` store, e.g. the embedding a graph
-    model wrote for every fragment. Every block reads its nodes and the edges
-    that touch them from ``db``, computes one similarity per edge, and writes
-    the nodes and the scored edges to ``out_db``. ``db`` is never written.
-    :class:`GraphMWS` on ``out_db`` then turns the scores into a look up
-    table, as it does for the scores of :class:`AffAgglom`.
+    The vectors are a node attribute of ``db``, e.g. the embedding a graph
+    model wrote for every fragment: an attribute the graph stores, or one
+    kept beside it in a directory named by the ``extra_fields`` of
+    :class:`~volara.dbs.CSR`. Every block reads its nodes, the nodes one edge
+    away and the edges among them from ``db``
+    (:meth:`funlib.persistence.graphs.CSRGraphDataBase.read_block`), computes
+    one similarity per edge, and writes the nodes and the scored edges to
+    ``out_db``. ``db`` is never written. :class:`GraphMWS` on ``out_db`` then
+    turns the scores into a look up table, as it does for the scores of
+    :class:`AffAgglom`.
 
     An edge belongs to the block that holds the end with the smaller id, so
     every edge is scored exactly once however the blocks are cut. An edge
     whose smaller end lies outside the task's ``roi`` is not scored.
+
+    An edge gets no score when an end has no vector (it was never written, so
+    it reads as NaN) or has one that is all zero or not finite.
     """
 
     task_type: Literal["edge-similarity"] = "edge-similarity"
 
-    db: DB
+    db: CSR
     """
-    The graph to score: its nodes, their positions and its edges. It is only
-    read.
+    The graph to score: its nodes, their positions, their vectors and its
+    edges. It is only read. Name the directory of the vectors in its
+    ``extra_fields`` when the graph does not store them itself.
     """
     out_db: DB
     """
@@ -80,13 +86,9 @@ class EdgeSimilarity(BlockwiseTask):
     position and ``copy_node_attrs``). Every attribute named in ``scores``
     must be one of its ``edge_attrs``.
     """
-    vectors: NodeArrays
-    """
-    The node arrays holding one vector per node of ``db``.
-    """
     attribute: str = "embedding"
     """
-    The attribute of ``vectors`` to compare.
+    The node attribute of ``db`` to compare: one vector per node.
     """
     scores: dict[str, str | None]
     """
@@ -160,15 +162,13 @@ class EdgeSimilarity(BlockwiseTask):
     def write_roi(self) -> Roi:
         if self.roi is not None:
             return self.roi
-        if isinstance(self.db, CSR):
-            bounds = self.db.open("r").meta.get("bounds")
-            if bounds is not None:
-                begin = Coordinate(int(np.floor(b)) for b in bounds[0])
-                end = Coordinate(int(np.floor(b)) + 1 for b in bounds[1])
-                return Roi(begin, end - begin)
+        bounds = self.db.open("r").meta.get("bounds")
+        if bounds is not None:
+            begin = Coordinate(int(np.floor(b)) for b in bounds[0])
+            end = Coordinate(int(np.floor(b)) + 1 for b in bounds[1])
+            return Roi(begin, end - begin)
         raise ValueError(
-            "EdgeSimilarity needs a roi: only a CSR database with nodes in it "
-            "knows the extent of its graph"
+            "EdgeSimilarity needs a roi: a graph without nodes has no extent"
         )
 
     @property
@@ -207,7 +207,7 @@ class EdgeSimilarity(BlockwiseTask):
         return sorted({attr for attr in self.scores.values() if attr is not None})
 
     def read_block(
-        self, provider: GraphProvider, roi: Roi
+        self, provider: CSRGraphDataBase, roi: Roi
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         """
         The nodes of ``db`` in ``roi`` and the edges whose smaller end is one
@@ -215,73 +215,56 @@ class EdgeSimilarity(BlockwiseTask):
 
         Returns ``(nodes, edges)``: ``nodes`` has ``id``, ``position`` and the
         ``copy_node_attrs`` the graph holds; ``edges`` has ``u``, ``v`` (ids,
-        ``u < v``) and one float array per presence attribute, NaN where the
-        edge does not have it.
+        ``u < v``), one float array per presence attribute, NaN where the
+        edge does not have it, and ``vector_u`` and ``vector_v``, the vectors
+        of the two ends.
         """
         presence = self._presence_attrs()
         position = provider.position_attribute
         copied = [a for a in self.copy_node_attrs if a in provider.node_attrs]
-        if isinstance(provider, CSRGraphDataBase):
-            read, edges = provider.read_arrays(
-                roi, num_steps=1, node_attrs=[position, *copied], edge_attrs=presence
+        # the block, the far ends of its edges, and the edges among them
+        read, found = provider.read_block(
+            roi,
+            num_steps=1,
+            node_attrs=list(dict.fromkeys([position, *copied, self.attribute])),
+            edge_attrs=presence,
+        )
+        vectors = read[self.attribute]
+        if vectors.ndim != 2:
+            raise ValueError(
+                f"node attribute {self.attribute!r} of {provider.path} holds one "
+                "value per node, not a vector"
             )
-            own = read["step"] == 0
-            nodes = {"id": read["id"][own], "position": read[position][own]}
-            for name in copied:
-                nodes[name] = read[name][own]
-            mine = np.isin(edges["u"], nodes["id"])
-            edges = {name: values[mine] for name, values in edges.items()}
-        else:
-            rows = provider.read_nodes(roi, read_attrs=[position, *copied])
-            nodes = {
-                "id": np.array([row["id"] for row in rows], dtype=np.uint64),
-                "position": np.array(
-                    [row[position] for row in rows], dtype=np.float64
-                ).reshape(len(rows), -1),
-            }
-            for name in copied:
-                nodes[name] = np.array([row[name] for row in rows])
-            name_u, name_v = provider.endpoint_names
-            found = provider.read_edges(roi, read_attrs=presence, fetch_on_v=True)
-            ends = np.array(
-                [(row[name_u], row[name_v]) for row in found], dtype=np.uint64
-            ).reshape(len(found), 2)
-            u, v = ends.min(axis=1), ends.max(axis=1)
-            mine = np.isin(u, nodes["id"])
-            edges = {"u": u[mine], "v": v[mine]}
-            for name in presence:
-                values = np.array(
-                    [np.nan if row[name] is None else row[name] for row in found],
-                    dtype=np.float64,
-                )
-                edges[name] = values[mine]
+        own = read["own"]
+        nodes = {"id": read["id"][own], "position": read[position][own]}
+        for name in copied:
+            nodes[name] = read[name][own]
+        by_id = np.argsort(read["id"], kind="stable")
+        at_u = by_id[np.searchsorted(read["id"], found["u"], sorter=by_id)]
+        at_v = by_id[np.searchsorted(read["id"], found["v"], sorter=by_id)]
+        mine = own[at_u]
+        edges = {"u": found["u"][mine], "v": found["v"][mine]}
         for name in presence:
-            edges[name] = np.asarray(edges[name], dtype=np.float64)
+            edges[name] = np.asarray(found[name][mine], dtype=np.float64)
+        edges["vector_u"] = vectors[at_u[mine]]
+        edges["vector_v"] = vectors[at_v[mine]]
         return nodes, edges
 
     def score_edges(
-        self, edges: dict[str, np.ndarray], vectors: NodeArraysReader
+        self, edges: dict[str, np.ndarray]
     ) -> tuple[dict[str, np.ndarray], int]:
         """
         One array per attribute of ``scores`` for ``edges``, NaN where an
         edge does not get that score, and the number of edges that could not
-        be scored because an end has no vector.
+        be scored: an end has no vector, or one that is all zero or not
+        finite.
         """
-        ends, inverse = np.unique(
-            np.concatenate([edges["u"], edges["v"]]), return_inverse=True
-        )
-        found, values = vectors.read(ends, [self.attribute])
-        stored = values[self.attribute]
-        if stored.ndim != 2:
-            raise ValueError(
-                f"attribute {self.attribute!r} of {vectors.path} holds one value "
-                "per node, not a vector"
-            )
-        at_u, at_v = inverse[: len(edges["u"])], inverse[len(edges["u"]) :]
         scored = similarity(
-            stored[at_u], stored[at_v], transform=self.transform, clip=self.clip
+            edges["vector_u"],
+            edges["vector_v"],
+            transform=self.transform,
+            clip=self.clip,
         )
-        scored[~(found[at_u] & found[at_v])] = np.nan
         unscored = int(np.isnan(scored).sum())
         out = {}
         for out_attr, presence in self.scores.items():
@@ -340,15 +323,15 @@ class EdgeSimilarity(BlockwiseTask):
     def score_block(
         self,
         block: daisy.Block,
-        provider: GraphProvider,
+        provider: CSRGraphDataBase,
         out_provider: GraphProvider,
-        vectors: NodeArraysReader,
     ) -> None:
         nodes, edges = self.read_block(provider, block.write_roi)
-        scores, unscored = self.score_edges(edges, vectors)
+        scores, unscored = self.score_edges(edges)
         self.write_block(out_provider, nodes, edges, scores)
         logger.info(
-            "block %s: %d nodes, %d edges, %d without a score (an end has no vector)",
+            "block %s: %d nodes, %d edges, %d without a score "
+            "(an end has no vector, or a zero or non-finite one)",
             block.write_roi,
             len(nodes["id"]),
             len(edges["u"]),
@@ -358,11 +341,15 @@ class EdgeSimilarity(BlockwiseTask):
     @contextmanager
     def process_block_func(self) -> Generator[Callable, None, None]:
         provider = self.db.open("r")
+        if self.attribute not in provider.node_attrs:
+            raise ValueError(
+                f"{self.attribute!r} is not a node attribute of {provider.path} "
+                f"or of its extra_fields; they hold {sorted(provider.node_attrs)}"
+            )
         out_provider = self.out_db.open("r+")
-        vectors = self.vectors.open()
 
         def process_block(block) -> None:
-            self.score_block(block, provider, out_provider, vectors)
+            self.score_block(block, provider, out_provider)
 
         with self._task_context(worker=True, provider=out_provider):
             yield process_block

@@ -40,6 +40,11 @@ class GraphMWS(BlockwiseTask):
     ``weights``. Where scores tie, two databases holding the same graph can
     therefore give different partitions. The array path saves the look up
     table without the list of edges the other path stores beside it.
+
+    Both paths read the same graph for a ``roi`` that edges cross: the nodes
+    in ``roi`` and every edge whose smaller-id end is one of them, the rule
+    of ``read_graph`` in every database. The far end of such an edge is
+    clustered with it, and has to be in ``starting_lut`` when one is given.
     """
 
     task_type: Literal["graph-mws"] = "graph-mws"
@@ -134,9 +139,11 @@ class GraphMWS(BlockwiseTask):
         """
         The look up table of the graph in ``read_roi``, read and clustered
         as arrays: a ``(2, N)`` array of fragment ids and their segment ids.
+        The edges are those ``read_graph`` returns: the smaller-id end is in
+        ``read_roi``, the other end need not be.
         """
         nodes, edges = rag_provider.read_arrays(  # ty: ignore[unresolved-attribute]
-            read_roi, node_attrs=[], edge_attrs=list(self.weights)
+            read_roi, node_attrs=[], edge_attrs=list(self.weights), edge_ends="u"
         )
         scores = np.stack(
             [
@@ -158,16 +165,21 @@ class GraphMWS(BlockwiseTask):
 
         prefix = None
         if starting_lut is not None:
-            starting_frags, starting_segs = starting_lut
+            # ids are compared as uint64: numpy compares an int64 with a
+            # uint64 as float64, which is not exact above 2**53
+            starting_frags = np.asarray(starting_lut[0]).astype(np.uint64)
+            starting_segs = np.asarray(starting_lut[1])
+            # the nodes read and the far ends of the edges that leave them
+            ids = np.union1d(nodes["id"], edges["v"]).astype(np.uint64)
             by_frag = np.argsort(starting_frags, kind="stable")
-            at = np.searchsorted(starting_frags, nodes["id"], sorter=by_frag)
+            at = np.searchsorted(starting_frags, ids, sorter=by_frag)
             at[at == len(by_frag)] = 0
             rows = by_frag[at] if len(by_frag) else at
-            if len(by_frag) == 0 or (starting_frags[rows] != nodes["id"]).any():
+            if len(ids) and (len(by_frag) == 0 or (starting_frags[rows] != ids).any()):
                 raise KeyError("the starting LUT does not hold every node of the graph")
-            segments = np.asarray(starting_segs)[rows]
+            segments = starting_segs[rows]
             by_segment = np.argsort(segments, kind="stable")
-            ids, segments = nodes["id"][by_segment], segments[by_segment]
+            ids, segments = ids[by_segment], segments[by_segment]
             together = segments[1:] == segments[:-1]
             prefix = (
                 ids[:-1][together],

@@ -6,6 +6,9 @@ and the vectors of different clusters are orthogonal, so the cosine of an
 edge is 1 inside a cluster and 0 across two. Lattice edges carry an
 ``adj_weight``; a set of longer edges carries an ``lr_weight``, and some edges
 carry both. The blocks (20 world units) do not line up with the clusters (30).
+
+The vectors are extra fields of the graph (funlib.persistence): a directory
+beside it, written through a handle that leaves the graph itself read-only.
 """
 
 import networkx as nx
@@ -13,13 +16,11 @@ import numpy as np
 import pytest
 from funlib.geometry import Coordinate, Roi
 from funlib.persistence.graphs import CSRGraphDataBase
-from funlib.persistence.types import Vec
 
 from volara.blockwise import EdgeSimilarity, GraphMWS, get_task
 from volara.blockwise.edge_similarity import similarity
 from volara.dbs import CSR, SQLite
 from volara.lut import LUT
-from volara.node_arrays import NodeArrays
 
 SIDE = 6
 ROI = Roi((0, 0, 0), (60, 60, 60))
@@ -77,33 +78,43 @@ class Lattice:
             }
         return out
 
-    def write_bare_csr(self, path):
+    def write_bare_csr(self, path, vectors=None):
         """A store with no attribute but the ones the graph has: none of
-        volara's defaults."""
-        db = CSRGraphDataBase(
-            path,
-            mode="w",
-            node_attrs={"position": Vec(float, 3), "size": int},
-            edge_attrs={"adj_weight": "float32", "lr_weight": "float32"},
-            cell_size=15.0,
-        )
+        volara's defaults. ``vectors`` are stored in the graph itself."""
         u, v = (np.array(x, dtype=np.uint64) for x in zip(*self.edges, strict=True))
-        with db.bulk_write_mode():
-            db.write_node_arrays(self.ids, position=self.positions, size=self.sizes)
-            db.write_edge_arrays(
-                u,
-                v,
-                **{
-                    name: np.array(
-                        [
-                            np.nan if d[name] is None else d[name]
-                            for d in self.edges.values()
-                        ]
-                    )
-                    for name in ("adj_weight", "lr_weight")
-                },
-            )
+        node_attrs = {"position": self.positions, "size": self.sizes}
+        if vectors is not None:
+            node_attrs["embedding"] = vectors
+        CSRGraphDataBase.from_arrays(
+            path,
+            self.ids,
+            node_attrs,
+            u,
+            v,
+            {
+                name: np.array(
+                    [
+                        np.nan if d[name] is None else d[name]
+                        for d in self.edges.values()
+                    ],
+                    dtype=np.float32,
+                )
+                for name in ("adj_weight", "lr_weight")
+            },
+            cell_size=15.0,
+        ).close()
         return CSR(path=path)
+
+    def write_graph_with_vectors(self, tmp_path, drop=(), vectors=None):
+        """The bare graph at ``rag.csr`` and its vectors as extra fields in
+        ``vectors``; the nodes in ``drop`` get no vector."""
+        graph = self.write_bare_csr(tmp_path / "rag.csr")
+        db = CSR(path=graph.path, extra_fields=tmp_path / "vectors")
+        keep = ~np.isin(self.ids, np.array(drop, dtype=np.uint64))
+        vectors = self.vectors if vectors is None else vectors
+        # outside bulk_write_mode the write is finalized before it returns
+        db.open("r+").write_node_arrays(self.ids[keep], embedding=vectors[keep])
+        return db
 
     def write_sqlite(self, path):
         db = SQLite(path=path, edge_attrs={"adj_weight": "float", "lr_weight": "float"})
@@ -125,12 +136,6 @@ class Lattice:
             )
         db.open("r+").write_graph(graph)
         return db
-
-    def write_vectors(self, path, drop=()):
-        keep = ~np.isin(self.ids, np.array(drop, dtype=np.uint64))
-        nodes = NodeArrays(path=path)
-        nodes.save(self.ids[keep], {"embedding": self.vectors[keep]})
-        return nodes
 
 
 @pytest.fixture()
@@ -171,18 +176,11 @@ def assert_scores(got, want):
             assert got[pair][name] == pytest.approx(score, abs=1e-6), (pair, name)
 
 
-@pytest.mark.parametrize("source", ["csr", "sqlite"])
 @pytest.mark.parametrize("out", ["csr", "sqlite"])
-def test_blocks_give_the_scores_of_the_whole_graph(tmp_path, lattice, source, out):
-    db = (
-        lattice.write_bare_csr(tmp_path / "rag.csr")
-        if source == "csr"
-        else lattice.write_sqlite(tmp_path / "rag.sqlite")
-    )
+def test_blocks_give_the_scores_of_the_whole_graph(tmp_path, lattice, out):
     task = EdgeSimilarity(
-        db=db,
+        db=lattice.write_graph_with_vectors(tmp_path),
         out_db=out_db(tmp_path, out),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
         scores=SCORES,
         block_size=Coordinate(20, 20, 20),
         roi=ROI,
@@ -192,11 +190,88 @@ def test_blocks_give_the_scores_of_the_whole_graph(tmp_path, lattice, source, ou
     assert_scores(stored_edges(task.out_db), lattice.expected())
 
 
-def test_scored_graph_keeps_the_nodes(tmp_path, lattice):
+def test_blocks_scored_by_worker_processes(tmp_path, lattice):
+    task = EdgeSimilarity(
+        db=lattice.write_graph_with_vectors(tmp_path),
+        out_db=out_db(tmp_path, "csr"),
+        scores=SCORES,
+        block_size=Coordinate(20, 20, 20),
+        roi=ROI,
+        num_workers=2,
+    )
+    state = task.run_blockwise(multiprocessing=True)[task.task_name]
+    assert state.failed_count == 0
+    assert state.completed_count == 27
+    assert_scores(stored_edges(task.out_db), lattice.expected())
+
+
+def test_vectors_stored_in_the_graph_itself(tmp_path, lattice):
+    task = EdgeSimilarity(
+        db=lattice.write_bare_csr(tmp_path / "rag.csr", vectors=lattice.vectors),
+        out_db=out_db(tmp_path, "csr"),
+        scores=SCORES,
+        block_size=Coordinate(20, 20, 20),
+        roi=ROI,
+    )
+    run(task)
+    assert_scores(stored_edges(task.out_db), lattice.expected())
+
+
+def test_the_source_is_a_csr_graph(tmp_path, lattice):
+    with pytest.raises(ValueError, match="db"):
+        EdgeSimilarity(
+            db=lattice.write_sqlite(tmp_path / "rag.sqlite"),
+            out_db=out_db(tmp_path, "csr"),
+            scores=SCORES,
+            block_size=Coordinate(20, 20, 20),
+            roi=ROI,
+        )
+
+
+def test_a_graph_without_the_vectors_is_refused(tmp_path, lattice):
     task = EdgeSimilarity(
         db=lattice.write_bare_csr(tmp_path / "rag.csr"),
         out_db=out_db(tmp_path, "csr"),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
+        scores=SCORES,
+        block_size=Coordinate(20, 20, 20),
+        roi=ROI,
+    )
+    with pytest.raises(ValueError, match="'embedding' is not a node attribute"):
+        with task.process_block_func():
+            pass
+
+
+def test_vectors_of_another_graph_are_refused(tmp_path, lattice):
+    """The directory records which graph its rows are those of."""
+    db = lattice.write_graph_with_vectors(tmp_path)
+    CSRGraphDataBase.from_arrays(
+        tmp_path / "other.csr",
+        np.array([1, 2], dtype=np.uint64),
+        {"position": np.array([[5.0, 5.0, 5.0], [15.0, 15.0, 15.0]])},
+        cell_size=15.0,
+    ).close()
+    other = CSR(path=tmp_path / "other.csr", extra_fields=db.extra_fields)
+    with pytest.raises(ValueError, match="holds attributes of a graph of 216 nodes"):
+        other.open("r")
+
+
+def test_a_scalar_attribute_is_not_a_vector(tmp_path, lattice):
+    task = EdgeSimilarity(
+        db=lattice.write_bare_csr(tmp_path / "rag.csr"),
+        out_db=out_db(tmp_path, "csr"),
+        attribute="size",
+        scores=SCORES,
+        block_size=Coordinate(60, 60, 60),
+        roi=ROI,
+    )
+    with pytest.raises(ValueError, match="not a vector"):
+        task.read_block(task.db.open("r"), ROI)
+
+
+def test_scored_graph_keeps_the_nodes(tmp_path, lattice):
+    task = EdgeSimilarity(
+        db=lattice.write_graph_with_vectors(tmp_path),
+        out_db=out_db(tmp_path, "csr"),
         scores=SCORES,
         block_size=Coordinate(20, 20, 20),
     )
@@ -213,20 +288,24 @@ def test_scored_graph_keeps_the_nodes(tmp_path, lattice):
 
 def test_roi_defaults_to_the_extent_of_a_csr_graph(tmp_path, lattice):
     task = EdgeSimilarity(
-        db=lattice.write_bare_csr(tmp_path / "rag.csr"),
+        db=lattice.write_graph_with_vectors(tmp_path),
         out_db=out_db(tmp_path, "csr"),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
         scores=SCORES,
         block_size=Coordinate(20, 20, 20),
     )
     assert task.write_roi == Roi((5, 5, 5), (51, 51, 51))
 
 
-def test_roi_is_required_without_a_csr_graph(tmp_path, lattice):
+def test_roi_is_required_for_a_graph_without_nodes(tmp_path):
+    CSRGraphDataBase.from_arrays(
+        tmp_path / "rag.csr",
+        np.zeros(0, dtype=np.uint64),
+        {"position": np.zeros((0, 3)), "embedding": np.zeros((0, 8), dtype="float32")},
+        cell_size=15.0,
+    ).close()
     task = EdgeSimilarity(
-        db=lattice.write_sqlite(tmp_path / "rag.sqlite"),
+        db=CSR(path=tmp_path / "rag.csr"),
         out_db=out_db(tmp_path, "csr"),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
         scores=SCORES,
         block_size=Coordinate(20, 20, 20),
     )
@@ -234,22 +313,17 @@ def test_roi_is_required_without_a_csr_graph(tmp_path, lattice):
         _ = task.write_roi
 
 
-@pytest.mark.parametrize("source", ["csr", "sqlite"])
-def test_every_edge_belongs_to_exactly_one_block(tmp_path, lattice, source):
-    db = (
-        lattice.write_bare_csr(tmp_path / "rag.csr")
-        if source == "csr"
-        else lattice.write_sqlite(tmp_path / "rag.sqlite")
-    )
+def test_every_edge_belongs_to_exactly_one_block(tmp_path, lattice):
+    db = lattice.write_graph_with_vectors(tmp_path)
     task = EdgeSimilarity(
         db=db,
         out_db=out_db(tmp_path, "csr"),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
         scores=SCORES,
         block_size=Coordinate(20, 20, 20),
         roi=ROI,
     )
     provider = db.open("r")
+    vector_of = dict(zip(lattice.ids.tolist(), lattice.vectors, strict=True))
     pairs, nodes, crossing = [], [], 0
     for z in range(0, 60, 20):
         for y in range(0, 60, 20):
@@ -261,6 +335,14 @@ def test_every_edge_belongs_to_exactly_one_block(tmp_path, lattice, source):
                 assert np.isin(edges["u"], block_nodes["id"]).all()
                 crossing += int((~np.isin(edges["v"], block_nodes["id"])).sum())
                 pairs.extend(zip(edges["u"].tolist(), edges["v"].tolist(), strict=True))
+                # the vectors are those of the two ends, in or out of the block
+                for end in ("u", "v"):
+                    np.testing.assert_array_equal(
+                        edges[f"vector_{end}"],
+                        np.array([vector_of[i] for i in edges[end].tolist()]).reshape(
+                            -1, 8
+                        ),
+                    )
     assert sorted(nodes) == sorted(lattice.ids.tolist())
     assert crossing > 0
     assert len(pairs) == len(lattice.edges)
@@ -271,9 +353,8 @@ def test_similarity_then_graph_mws_recovers_the_planted_clusters(tmp_path, latti
     scored = out_db(tmp_path, "csr")
     run(
         EdgeSimilarity(
-            db=lattice.write_bare_csr(tmp_path / "rag.csr"),
+            db=lattice.write_graph_with_vectors(tmp_path),
             out_db=scored,
-            vectors=lattice.write_vectors(tmp_path / "vectors"),
             scores=SCORES,
             block_size=Coordinate(20, 20, 20),
             roi=ROI,
@@ -303,9 +384,8 @@ def test_similarity_then_graph_mws_recovers_the_planted_clusters(tmp_path, latti
 def test_an_edge_whose_end_has_no_vector_gets_no_score(tmp_path, lattice, caplog):
     dropped = int(lattice.ids[0])
     task = EdgeSimilarity(
-        db=lattice.write_bare_csr(tmp_path / "rag.csr"),
+        db=lattice.write_graph_with_vectors(tmp_path, drop=[dropped]),
         out_db=out_db(tmp_path, "csr"),
-        vectors=lattice.write_vectors(tmp_path / "vectors", drop=[dropped]),
         scores=SCORES,
         block_size=Coordinate(60, 60, 60),
         roi=ROI,
@@ -321,11 +401,34 @@ def test_an_edge_whose_end_has_no_vector_gets_no_score(tmp_path, lattice, caplog
     assert f"{len(touching)} without a score" in caplog.text
 
 
+def test_a_zero_vector_gets_no_score_and_is_not_called_missing(
+    tmp_path, lattice, caplog
+):
+    vectors = lattice.vectors.copy()
+    vectors[0] = 0.0
+    zeroed = int(lattice.ids[0])
+    task = EdgeSimilarity(
+        db=lattice.write_graph_with_vectors(tmp_path, vectors=vectors),
+        out_db=out_db(tmp_path, "csr"),
+        scores=SCORES,
+        block_size=Coordinate(60, 60, 60),
+        roi=ROI,
+    )
+    with caplog.at_level("INFO"):
+        run(task)
+    want = lattice.expected()
+    touching = [pair for pair in want if zeroed in pair]
+    for pair in touching:
+        want[pair] = {}
+    assert_scores(stored_edges(task.out_db), want)
+    assert f"{len(touching)} without a score" in caplog.text
+    assert "or a zero or non-finite one" in caplog.text
+
+
 def test_atanh_spreads_the_cosines(tmp_path, lattice):
     task = EdgeSimilarity(
-        db=lattice.write_bare_csr(tmp_path / "rag.csr"),
+        db=lattice.write_graph_with_vectors(tmp_path),
         out_db=out_db(tmp_path, "csr"),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
         scores=SCORES,
         transform="atanh",
         block_size=Coordinate(20, 20, 20),
@@ -337,13 +440,12 @@ def test_atanh_spreads_the_cosines(tmp_path, lattice):
 
 def test_none_scores_every_edge(tmp_path, lattice):
     task = EdgeSimilarity(
-        db=lattice.write_bare_csr(tmp_path / "rag.csr"),
+        db=lattice.write_graph_with_vectors(tmp_path),
         out_db=CSR(
             path=tmp_path / "scored.csr",
             edge_attrs={"similarity": "float"},
             cell_size=15.0,
         ),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
         scores={"similarity": None},
         block_size=Coordinate(20, 20, 20),
         roi=ROI,
@@ -375,7 +477,6 @@ def test_scores_must_be_edge_attributes_of_the_output(tmp_path, lattice):
             out_db=CSR(
                 path=tmp_path / "scored.csr", edge_attrs={"adj_similarity": "float"}
             ),
-            vectors=NodeArrays(path=tmp_path / "vectors"),
             scores=SCORES,
             block_size=Coordinate(20, 20, 20),
         )
@@ -383,9 +484,8 @@ def test_scores_must_be_edge_attributes_of_the_output(tmp_path, lattice):
 
 def test_drop_removes_the_scored_graph_and_keeps_the_source(tmp_path, lattice):
     task = EdgeSimilarity(
-        db=lattice.write_bare_csr(tmp_path / "rag.csr"),
+        db=lattice.write_graph_with_vectors(tmp_path),
         out_db=out_db(tmp_path, "csr"),
-        vectors=lattice.write_vectors(tmp_path / "vectors"),
         scores=SCORES,
         block_size=Coordinate(20, 20, 20),
         roi=ROI,
@@ -395,7 +495,9 @@ def test_drop_removes_the_scored_graph_and_keeps_the_source(tmp_path, lattice):
     assert isinstance(task.out_db, CSR) and isinstance(task.db, CSR)
     assert not task.out_db.local.exists()
     assert task.db.local.exists()
-    assert task.vectors.exists()
+    # the vectors are still read with the graph
+    nodes, _ = task.db.open("r").read_arrays(node_attrs=["embedding"], edge_attrs=[])
+    assert nodes["embedding"].shape == (len(lattice.ids), 8)
 
 
 def test_task_is_found_by_its_type():
@@ -408,21 +510,18 @@ def test_task_is_found_by_its_type():
 def test_a_block_of_empty_space_inside_the_graph_is_skipped(tmp_path):
     """Two nodes at the far corners: most blocks lie inside the extent of the
     graph and hold nothing."""
-    source = CSRGraphDataBase(
+    CSRGraphDataBase.from_arrays(
         tmp_path / "rag.csr",
-        mode="w",
-        node_attrs={"position": Vec(float, 3)},
-        edge_attrs={"adj_weight": "float32"},
+        np.array([1, 2], dtype=np.uint64),
+        {
+            "position": np.array([[5.0, 5.0, 5.0], [95.0, 95.0, 95.0]]),
+            "embedding": np.array([[1.0, 0.0], [1.0, 1.0]]),
+        },
+        np.array([1], dtype=np.uint64),
+        np.array([2], dtype=np.uint64),
+        {"adj_weight": np.array([1.0], dtype=np.float32)},
         cell_size=10.0,
-    )
-    with source.bulk_write_mode():
-        source.write_node_arrays(
-            np.array([1, 2], dtype=np.uint64),
-            position=np.array([[5.0, 5.0, 5.0], [95.0, 95.0, 95.0]]),
-        )
-        source.write_edge_arrays(np.array([1]), np.array([2]), adj_weight=np.array([1]))
-    vectors = NodeArrays(path=tmp_path / "vectors")
-    vectors.save(np.array([1, 2]), {"embedding": np.array([[1.0, 0.0], [1.0, 1.0]])})
+    ).close()
     task = EdgeSimilarity(
         db=CSR(path=tmp_path / "rag.csr"),
         out_db=CSR(
@@ -430,7 +529,6 @@ def test_a_block_of_empty_space_inside_the_graph_is_skipped(tmp_path):
             edge_attrs={"adj_similarity": "float"},
             cell_size=10.0,
         ),
-        vectors=vectors,
         scores={"adj_similarity": "adj_weight"},
         block_size=Coordinate(20, 20, 20),
     )

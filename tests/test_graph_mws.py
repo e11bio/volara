@@ -99,7 +99,7 @@ def both_dbs(tmp_path, graph):
 
 def partition(task) -> set[frozenset[int]]:
     with task.process_block_func() as process_block:
-        process_block(daisy.Block(MWS_ROI, MWS_ROI, MWS_ROI))
+        process_block(daisy.Block(task.roi, task.roi, task.roi))
     lut = task.lut.load()
     assert lut is not None
     groups: dict[int, set[int]] = {}
@@ -129,6 +129,89 @@ def test_graph_mws_arrays_match_networkx(tmp_path, edge_per_attr, bounded_read):
     assert partitions[0] == partitions[1]
     # a real clustering: neither one segment nor every fragment alone
     assert 1 < len(partitions[1]) < graph.number_of_nodes()
+    # the array path ran on CSR and not on SQLite: it saves no list of edges
+    with np.load(tmp_path / "csr.npz") as saved:
+        assert "edges" not in saved
+    with np.load(tmp_path / "sqlite.npz") as saved:
+        assert "edges" in saved
+
+
+HALF_ROI = Roi((0, 0, 0), (50, 100, 100))
+
+
+@pytest.mark.parametrize("starting", [False, True])
+def test_graph_mws_arrays_match_networkx_when_edges_cross_the_roi(tmp_path, starting):
+    """Half of the nodes are outside ``roi``. Both paths cluster the nodes
+    inside and every edge whose smaller-id end is one of them."""
+    graph = random_graph(seed=3)
+    sqlite, csr = both_dbs(tmp_path, graph)
+    starting_lut = None
+    if starting:
+        nodes = np.arange(1, graph.number_of_nodes() + 1)
+        starting_lut = LUT(path=tmp_path / "starting.npz")
+        starting_lut.save(np.array([nodes, (nodes - 1) // 3 + 1]))
+    partitions = [
+        partition(
+            GraphMWS(
+                roi=HALF_ROI,
+                db=db,
+                lut=LUT(path=tmp_path / f"{db.db_type}.npz"),
+                starting_lut=starting_lut,
+                weights={"adj": (1.0, -0.3), "lr": (2.0, -0.9)},
+            )
+        )
+        for db in (sqlite, csr)
+    ]
+    assert partitions[0] == partitions[1]
+    inside = {n for n, d in graph.nodes(data=True) if d["position"][0] < 50}
+    clustered = set().union(*partitions[1])
+    # edges leave the roi, and their far ends are clustered with them
+    assert clustered - inside
+    assert len(inside) < graph.number_of_nodes()
+
+
+def test_graph_mws_arrays_keep_the_edges_that_leave_the_roi(tmp_path):
+    """Nodes 1 and 2 are in ``roi``, node 3 is not, and both are tied to it."""
+    import networkx as nx
+
+    graph = nx.Graph()
+    graph.add_node(1, position=(10.0, 10.0, 10.0), size=1)
+    graph.add_node(2, position=(30.0, 30.0, 30.0), size=1)
+    graph.add_node(3, position=(90.0, 90.0, 90.0), size=1)
+    graph.add_edge(1, 3, adj=0.9)
+    graph.add_edge(2, 3, adj=0.8)
+    for db in both_dbs(tmp_path, graph):
+        task = GraphMWS(
+            roi=Roi((0, 0, 0), (50, 50, 50)),
+            db=db,
+            lut=LUT(path=tmp_path / f"{db.db_type}.npz"),
+            weights={"adj": (1.0, 0.0)},
+        )
+        assert partition(task) == {frozenset({1, 2, 3})}, db.db_type
+
+
+def test_graph_mws_arrays_look_up_ids_above_2_53_exactly(tmp_path):
+    """Ids that are the same float64 are told apart in the starting LUT."""
+    import networkx as nx
+
+    a, b, c = 2**60, 2**60 + 1, 2**60 + 2
+    assert float(a) == float(b) == float(c)
+    graph = nx.Graph()
+    for i, node in enumerate((a, b, c)):
+        graph.add_node(node, position=(10.0 * i + 5, 5.0, 5.0), size=1)
+    graph.add_edge(a, b, adj=-1.0)
+    graph.add_edge(b, c, adj=-1.0)
+    _, csr = both_dbs(tmp_path, graph)
+    starting = LUT(path=tmp_path / "starting.npz")
+    starting.save(np.array([[c, a, b], [c, a, a]]))
+    task = GraphMWS(
+        roi=MWS_ROI,
+        db=csr,
+        lut=LUT(path=tmp_path / "lut.npz"),
+        starting_lut=starting,
+        weights={"adj": (1.0, 0.0)},
+    )
+    assert partition(task) == {frozenset({a, b}), frozenset({c})}
 
 
 def test_graph_mws_arrays_keep_a_starting_lut(tmp_path):
