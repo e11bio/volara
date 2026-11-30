@@ -55,6 +55,9 @@ Blockwise Tasks
 .. autopydantic_model:: DistanceAgglom
     :members:
 
+.. autopydantic_model:: EdgeSimilarity
+    :members:
+
 .. autopydantic_model:: ExtractFrags
     :members:
 

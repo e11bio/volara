@@ -1,3 +1,4 @@
+import json
 import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -7,6 +8,7 @@ from funlib.persistence.graphs import PgSQLGraphDatabase, SQLiteGraphDataBase
 from funlib.persistence.graphs.csr_graph_database import CSRGraphDataBase
 from funlib.persistence.graphs.sql_graph_database import SQLGraphDataBase
 from funlib.persistence.types import Vec
+from pydantic import field_validator
 
 from .paths import PydanticUPath, local_path
 from .utils import StrictBaseModel
@@ -297,7 +299,28 @@ class CSR(DB):
     it a few times smaller than the blocks that will be read.
     """
 
+    extra_fields: list[PydanticUPath] | None = None
+    """
+    One directory, or a list of several, of node attributes kept outside the graph's
+    own directory (the ``extra_fields`` of
+    :class:`funlib.persistence.graphs.CSRGraphDataBase`): where a model's
+    per-node output, such as an embedding, is written without changing the
+    graph. Every attribute the directories hold is read like a stored one,
+    with the type its directory records. Opened with ``"r+"``, the first write
+    of a new name creates the attribute from the array written, and the graph
+    itself is read-only: only extra attributes are written through such a
+    handle. The directories belong to a graph that exists, so ``"w"`` is
+    refused. Local paths only, as for `path`.
+    """
+
     bulk_only: ClassVar[bool] = True
+
+    @field_validator("extra_fields", mode="before")
+    @classmethod
+    def _one_directory_or_several(cls, value: Any) -> Any:
+        if value is None or isinstance(value, list | tuple):
+            return value
+        return [value]
 
     @property
     def local(self) -> Path:
@@ -305,11 +328,46 @@ class CSR(DB):
         return local_path(self.path, what="CSR graph databases")
 
     @property
+    def local_extra_fields(self) -> list[Path]:
+        """The local directories behind `extra_fields`."""
+        return [
+            local_path(folder, what="CSR extra fields")
+            for folder in self.extra_fields or []
+        ]
+
+    @property
     def id(self) -> str:
         return self.local.stem
 
+    def _stored(self) -> dict | None:
+        """The metadata of the store on disk, or None if there is none."""
+        meta = self.local / "meta.json"
+        return json.loads(meta.read_text()) if meta.exists() else None
+
     def open(self, mode="r") -> CSRGraphDataBase:
+        """
+        Open the database. ``"w"`` creates it with volara's default attributes
+        and the ones configured here. A read mode opens whatever is stored:
+        the attributes configured here must be in the store, the default ones
+        (``size``, ``filtered``, ``distance``) need not be, so a store that
+        volara did not write opens too. With `extra_fields`, a configured
+        node attribute the graph does not store names an extra attribute.
+        """
         node_attrs, edge_attrs = self.graph_attrs
+        stored = self._stored() if mode != "w" else None
+        if stored is not None:
+            asked_nodes = self.node_attrs or {}
+            asked_edges = self.edge_attrs or {}
+            node_attrs = {
+                name: attr_type
+                for name, attr_type in node_attrs.items()
+                if name in asked_nodes or name in stored["node_attrs"]
+            }
+            edge_attrs = {
+                name: attr_type
+                for name, attr_type in edge_attrs.items()
+                if name in asked_edges or name in stored["edge_attrs"]
+            }
         if mode == "w" and not self.local.parent.exists():
             self.local.parent.mkdir(parents=True)
         return CSRGraphDataBase(
@@ -319,9 +377,11 @@ class CSR(DB):
             edge_attrs=edge_attrs,
             mode=mode,
             cell_size=self.cell_size,
+            extra_fields=self.local_extra_fields or None,
         )
 
     def drop(self) -> None:
+        """Remove the graph. Directories of `extra_fields` are left alone."""
         if self.local.exists():
             shutil.rmtree(self.local)
 
