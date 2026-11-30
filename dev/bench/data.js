@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795627213823,
+  "lastUpdate": 1796068863491,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -523,6 +523,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 52.634,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "William Patton",
+            "username": "pattonw",
+            "email": "wllmpttn24@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "93a59056185b2e94598a441364406c4e730da192",
+          "message": "Score graph edges from node vectors, and cluster CSR graphs as arrays (#111)\n\n* Score graph edges from node vectors; cluster CSR graphs as arrays\n\nEdgeSimilarity scores the stored edges of a graph by the cosine of its\nnodes' vectors, reading the graph alone, and writes the scored edges to a\nsecond database for GraphMWS. The vectors live in NodeArrays, a directory\nof npy files keyed by node id.\n\nGraphMWS reads a CSR database as arrays and clusters with\nmwatershed.cluster_arrays (mwatershed >= 0.6.0), unless mean_attrs asks\nfor segment attributes.\n\nCSR.open in a read mode no longer requires volara's default attributes,\nso a store written without them opens.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* EdgeSimilarity: a block of empty space inside the graph holds nothing\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Require funlib.persistence 0.9.1 and read empty blocks directly\n\n0.9.1 returns the empty graph for a region of empty cells inside a CSR\ngraph, so EdgeSimilarity no longer catches the reshape error.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Use funlib.persistence 0.9.2 for node vectors, block reads and edge selection\n\nfunlib.persistence 0.9.2 provides what this branch carried itself.\n\n- Remove volara.node_arrays (NodeArrays, its writer and reader). Vectors\n  are a node attribute of the graph: stored in it, or kept beside it in a\n  directory of extra fields. CSR gains `extra_fields`, passed to\n  CSRGraphDataBase.\n- EdgeSimilarity reads a block with CSRGraphDataBase.read_block (the block,\n  the far ends of its edges and their vectors in one read) and drops the\n  `vectors` field. Its source `db` is a CSR graph; the conversion of SQL\n  rows to arrays is removed. `out_db` is any database, as before.\n- GraphMWS reads arrays with edge_ends=\"u\", the rule of read_graph, so the\n  array path and the networkx path cluster the same edges for a roi that\n  edges cross. The far ends of such edges are looked up in the starting\n  LUT, as the networkx path does.\n- GraphMWS compares starting LUT ids as uint64; int64 against uint64 went\n  through float64 and raised for ids above 2**53 that the LUT holds.\n- The EdgeSimilarity log no longer calls a zero or non-finite vector a\n  missing one.\n- Tests build bare CSR graphs with CSRGraphDataBase.from_arrays; new tests\n  for a roi that edges cross, for the array path having run, for worker\n  processes, and for extra fields through the CSR descriptor.\n- Require funlib.persistence>=0.9.2 and relock.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-11-30T19:52:29Z",
+          "url": "https://github.com/e11bio/volara/commit/93a59056185b2e94598a441364406c4e730da192"
+        },
+        "date": 1796068862109,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 934.39,
+            "range": "± 32.766",
+            "unit": "ms",
+            "extra": "interpreter startup 15.2 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 43.109,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
