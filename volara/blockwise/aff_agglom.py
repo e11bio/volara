@@ -68,6 +68,14 @@ class AffAgglom(BlockwiseTask):
 
     """
 
+    reduction: Literal["mean", "min", "median", "max"] = "mean"
+    """
+    How each score reduces the affinities between two supervoxels to one
+    value: the mean (the default), min, median or max over the boundary voxels
+    of all the score's offsets, pooled. The median of an even count is the mean
+    of the two middle values, as ``numpy.median`` takes it.
+    """
+
     bulk_write: bool = False
     """
     Whether to bulk-write to database (false by default). This removes/rebuilds
@@ -138,8 +146,6 @@ class AffAgglom(BlockwiseTask):
         if num_frags == 0:
             return
 
-        neighborhood_affs: dict[Coordinate, dict[int, tuple[float, float]]] = {}
-
         # affs_data.neighborhood cannot be None, assert called to make mypy happy
         assert self.affs_data.neighborhood is not None
 
@@ -152,9 +158,11 @@ class AffAgglom(BlockwiseTask):
             )
             return base_slice, offset_slice
 
-        def count_affs(
+        def boundary_affs(
             fragments: np.ndarray, affinities: np.ndarray, offset: Coordinate
-        ) -> dict[int, tuple[float, float]]:
+        ) -> tuple[np.ndarray, np.ndarray]:
+            """The cantor pairing of the two fragments and the affinity at every
+            voxel where ``offset`` crosses from one fragment into another."""
             base_slice, offset_slice = slices(offset)
             base_frags = fragments[base_slice]
             base_affinities = affinities[base_slice]
@@ -169,8 +177,6 @@ class AffAgglom(BlockwiseTask):
             # scipy.ndimage.mean/sum_labels (which then rescan every voxel
             u_frags = offset_frags[mask].astype(np.uint64)
             v_frags = base_frags[mask].astype(np.uint64)
-            if u_frags.size == 0:
-                return {}
 
             # cantor pairing function, in integers:
             # 1/2 (k1 + k2)(k1 + k2 + 1) + k2
@@ -179,43 +185,49 @@ class AffAgglom(BlockwiseTask):
             k1 = np.minimum(u_frags, v_frags)
             k2 = np.maximum(u_frags, v_frags)
             k_sum = k1 + k2
-            cantor_pairings = (k_sum * (k_sum + 1)) // 2 + k2
+            return (k_sum * (k_sum + 1)) // 2 + k2, base_affinities[mask]
 
+        def reduce(
+            cantor_pairings: np.ndarray, weights: np.ndarray
+        ) -> tuple[np.ndarray, np.ndarray]:
+            """Each distinct pairing and its affinities reduced by ``reduction``."""
             cantor_ids, inverse = np.unique(cantor_pairings, return_inverse=True)
-            weights = base_affinities[mask]
             counts = np.bincount(inverse)
-            sums = np.bincount(inverse, weights=weights)
+            if self.reduction == "mean":
+                return cantor_ids, np.bincount(inverse, weights=weights) / counts
+            # sorted by pairing, then affinity: each pairing's affinities are a
+            # run in ascending order from starts to starts + counts
+            ordered = weights[np.lexsort((weights, inverse))]
+            starts = np.cumsum(counts) - counts
+            if self.reduction == "min":
+                return cantor_ids, ordered[starts]
+            if self.reduction == "max":
+                return cantor_ids, ordered[starts + counts - 1]
+            middle = ordered[starts + (counts - 1) // 2] + ordered[starts + counts // 2]
+            return cantor_ids, middle / 2
 
-            return {
-                int(cantor_id): (float(total / count), float(count))
-                for cantor_id, total, count in zip(
-                    cantor_ids, sums, counts, strict=False
-                )
-            }
-
-        for offset_affs, offset in zip(affs, self.affs_data.neighborhood, strict=False):
-            neighborhood_affs[offset] = count_affs(frags, offset_affs, offset)
+        neighborhood = list(self.affs_data.neighborhood)
+        boundaries = {
+            offset: boundary_affs(frags, affs[neighborhood.index(offset)], offset)
+            for offset in set(chain(*self.scores.values()))
+        }
 
         for score_name, score_neighborhood in self.scores.items():
-            offset_counts = [neighborhood_affs[offset] for offset in score_neighborhood]
-            cantor_ids = set(chain(*[x.keys() for x in offset_counts]))
-            for cantor_id in cantor_ids:
-                key_counts = [x.get(cantor_id, (1.0, 0.0)) for x in offset_counts]
-                total_count = sum([count[1] for count in key_counts])
-                if total_count > 0:
-                    u, v = inv_cantor_number(cantor_id, dims=2)
-                    rag.add_edge(
-                        rev_mapping[u],
-                        rev_mapping[v],
-                        **{
-                            score_name: sum(
-                                [
-                                    count[0] * count[1] / total_count
-                                    for count in key_counts
-                                ]
-                            )
-                        },
-                    )
+            if not score_neighborhood:
+                continue
+            cantor_ids, values = reduce(
+                np.concatenate(
+                    [boundaries[offset][0] for offset in score_neighborhood]
+                ),
+                np.concatenate(
+                    [boundaries[offset][1] for offset in score_neighborhood]
+                ),
+            )
+            for cantor_id, value in zip(cantor_ids, values, strict=True):
+                u, v = inv_cantor_number(int(cantor_id), dims=2)
+                rag.add_edge(
+                    rev_mapping[u], rev_mapping[v], **{score_name: float(value)}
+                )
 
     def agglomerate_in_block(
         self, block: Block, affs: Array, frags: Array, rag_provider: GraphProvider
