@@ -374,6 +374,27 @@ def test_agglomerate_reduction_pools_offsets(
     assert edges[(1, 2)]["aff"] == pytest.approx(expected)
 
 
+def test_agglomerate_median_of_integer_affs_does_not_overflow(
+    frags_2d, sqlite_db_2d, tmp_path
+):
+    """The two middle values are halved before they are added, so a median of
+    uint16 affinities at the top of their range does not wrap around."""
+    frags_path, _ = frags_2d
+
+    affs = np.zeros((2, 10, 10), dtype=np.uint16)
+    affs[1, 0:2, 1] = 65535  # (0, 1) boundary voxels
+    affs_path = write_affs(tmp_path / "test.zarr" / "affs", affs)
+
+    frags = np.full((10, 10), 2, dtype=np.uint64)
+    frags[:2, :2] = 1
+
+    task = make_task(
+        sqlite_db_2d, frags_path, affs_path, {"aff": [Coordinate(0, 1)]}, "median"
+    )
+
+    assert agglomerate(task, affs, frags)[(1, 2)]["aff"] == 65535
+
+
 def test_agglomerate_separate_scores_stay_separate(frags_2d, sqlite_db_2d, tmp_path):
     """Each score name aggregates only its own offsets."""
     frags_path, _ = frags_2d

@@ -122,7 +122,7 @@ class AffAgglom(BlockwiseTask):
     def agglomerate(self, affs: np.ndarray, frags: np.ndarray, rag: nx.Graph):
 
         # Relabel fragments to a dense 1..k range so the cantor pairings in
-        # count_affs stay small. np.unique(return_inverse=True) is this
+        # boundary_affs stay small. np.unique(return_inverse=True) is this
         # relabel, done in C, rather than one full-array scan per fragment
         # (which was O(n_frags * n_voxels)).
         unique_vals, inverse = np.unique(frags, return_inverse=True)
@@ -195,16 +195,23 @@ class AffAgglom(BlockwiseTask):
             counts = np.bincount(inverse)
             if self.reduction == "mean":
                 return cantor_ids, np.bincount(inverse, weights=weights) / counts
-            # sorted by pairing, then affinity: each pairing's affinities are a
-            # run in ascending order from starts to starts + counts
-            ordered = weights[np.lexsort((weights, inverse))]
+            if self.reduction in ("min", "max"):
+                ufunc = np.minimum if self.reduction == "min" else np.maximum
+                values = np.empty(cantor_ids.size, dtype=weights.dtype)
+                values[inverse] = weights  # one member of each group to start from
+                ufunc.at(values, inverse, weights)
+                return cantor_ids, values
+            # sorted by affinity, then stably by pairing: each pairing's
+            # affinities are a run in ascending order from starts to starts + counts.
+            # Only the second sort need be stable, which makes this faster than
+            # np.lexsort.
+            by_weight = np.argsort(weights)
+            ordered = weights[by_weight[np.argsort(inverse[by_weight], kind="stable")]]
             starts = np.cumsum(counts) - counts
-            if self.reduction == "min":
-                return cantor_ids, ordered[starts]
-            if self.reduction == "max":
-                return cantor_ids, ordered[starts + counts - 1]
-            middle = ordered[starts + (counts - 1) // 2] + ordered[starts + counts // 2]
-            return cantor_ids, middle / 2
+            # each halved before adding, so integer affinities cannot overflow
+            lower = ordered[starts + (counts - 1) // 2]
+            upper = ordered[starts + counts // 2]
+            return cantor_ids, lower / 2 + upper / 2
 
         neighborhood = list(self.affs_data.neighborhood)
         boundaries = {
