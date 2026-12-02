@@ -11,6 +11,7 @@ with it is should provide evidence that the optimization gives the same output.
 """
 
 import sqlite3
+import tracemalloc
 
 import networkx as nx
 import numpy as np
@@ -37,8 +38,9 @@ def write_affs(path, data, neighborhood=NEIGHBORHOOD_2D):
     return path
 
 
-def make_task(db, frags_path, affs_path, scores) -> AffAgglom:
+def make_task(db, frags_path, affs_path, scores, reduction="mean") -> AffAgglom:
     return AffAgglom(
+        reduction=reduction,
         db=db,
         frags_data=Labels(store=frags_path),
         affs_data=Affs(store=affs_path),
@@ -62,13 +64,16 @@ def slices(offset):
     return base, shifted
 
 
-def reference_edges(neighborhood, scores, affs, frags) -> dict:
-    """Brute-force per-pair affinity means.
+REDUCE = {"mean": np.mean, "min": np.min, "median": np.median, "max": np.max}
 
-    Walks every voxel pair in the neighborhood one at a time and accumulates
-    (sum, count) into a dict keyed by the original fragment ids. A score's weight
-    is the mean affinity over all boundary voxels of all its offsets, which is
-    what `agglomerate`'s count-weighted combination reduces to.
+
+def reference_edges(neighborhood, scores, affs, frags, reduction="mean") -> dict:
+    """Brute-force per-pair affinity statistics.
+
+    Walks every voxel pair in the neighborhood one at a time and collects the
+    affinities into a dict keyed by the original fragment ids. A score's weight
+    is the `reduction` of the affinities over all boundary voxels of all its
+    offsets, pooled.
     """
     totals = {name: {} for name in scores}
     for score_name, offsets in scores.items():
@@ -82,11 +87,10 @@ def reference_edges(neighborhood, scores, affs, frags) -> dict:
                 u, v = int(offset_frags[idx]), int(base_frags[idx])
                 if u == v or u == 0 or v == 0:
                     continue
-                acc = totals[score_name].setdefault((min(u, v), max(u, v)), [0.0, 0])
-                acc[0] += float(base_affs[idx])
-                acc[1] += 1
+                pair = (min(u, v), max(u, v))
+                totals[score_name].setdefault(pair, []).append(float(base_affs[idx]))
     return {
-        name: {pair: acc[0] / acc[1] for pair, acc in pairs.items()}
+        name: {pair: float(REDUCE[reduction](vals)) for pair, vals in pairs.items()}
         for name, pairs in totals.items()
     }
 
@@ -332,6 +336,139 @@ def test_agglomerate_weight_is_mean_over_all_boundary_voxels(
     assert edges[(1, 2)]["aff"] == pytest.approx(0.4)
 
 
+def test_agglomerate_median_pools_offsets(frags_2d, sqlite_db_2d, tmp_path):
+    """The median runs over the boundary voxels of all a score's offsets pooled;
+    with an even count it is the mean of the two middle values.
+
+    Fragment 1 is the top-left 2x2 corner of fragment 2: the two (1, 0) boundary
+    voxels hold 0.1 and 0.4, the two (0, 1) ones 0.6 and 0.7. Pooled, the median
+    is (0.4 + 0.6) / 2 = 0.5, where a median of the per-offset medians would be
+    (0.25 + 0.65) / 2 = 0.45.
+    """
+    frags_path, _ = frags_2d
+
+    affs = np.zeros((2, 10, 10), dtype=np.float32)
+    affs[0, 1, 0:2] = [0.1, 0.4]  # (1, 0) boundary voxels
+    affs[1, 0:2, 1] = [0.6, 0.7]  # (0, 1) boundary voxels
+    affs_path = write_affs(tmp_path / "test.zarr" / "affs", affs)
+
+    frags = np.full((10, 10), 2, dtype=np.uint64)
+    frags[:2, :2] = 1
+
+    task = make_task(
+        sqlite_db_2d,
+        frags_path,
+        affs_path,
+        {"aff": [Coordinate(1, 0), Coordinate(0, 1)]},
+        "median",
+    )
+
+    edges = agglomerate(task, affs, frags)
+
+    assert set(edges) == {(1, 2)}
+    assert edges[(1, 2)]["aff"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("reduction", list(REDUCE))
+def test_agglomerate_nan_affinity_propagates(
+    frags_2d, sqlite_db_2d, tmp_path, reduction
+):
+    """A NaN boundary affinity makes the pair's score NaN under every reduction,
+    as numpy's own reductions take it, and leaves the other pairs alone.
+
+    Pair (1, 2) holds 0.2, NaN and 0.4 across (0, 1) and two zeros across
+    (1, 0); sorted with NaN last, its middle value would be 0.2. Pair (2, 3)
+    holds only 0.5.
+    """
+    frags_path, _ = frags_2d
+
+    affs = np.zeros((2, 10, 10), dtype=np.float32)
+    affs[1, 0:3, 1] = [0.2, np.nan, 0.4]  # (0, 1) boundary of (1, 2)
+    affs[0, 4, :] = 0.5  # (1, 0) boundary of (2, 3)
+    affs_path = write_affs(tmp_path / "test.zarr" / "affs", affs)
+
+    frags = np.full((10, 10), 2, dtype=np.uint64)
+    frags[:3, :2] = 1
+    frags[5:, :] = 3
+
+    task = make_task(
+        sqlite_db_2d,
+        frags_path,
+        affs_path,
+        {"aff": [Coordinate(1, 0), Coordinate(0, 1)]},
+        reduction,
+    )
+
+    edges = agglomerate(task, affs, frags)
+
+    assert set(edges) == {(1, 2), (2, 3)}
+    assert np.isnan(edges[(1, 2)]["aff"])
+    assert edges[(2, 3)]["aff"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("reduction", ["mean", "min", "max"])
+def test_agglomerate_memory_does_not_grow_with_offsets(
+    frags_2d, sqlite_db_2d, tmp_path, reduction
+):
+    """The mean, min and max hold one offset's boundary voxels at a time, so a
+    score over eight offsets peaks at about the memory of a score over one.
+    Pooling every offset's boundary before reducing (as only the median must)
+    would peak several times higher.
+
+    On a checkerboard every offset with an odd coordinate sum crosses a boundary
+    at every voxel, so the boundary arrays dominate the peak."""
+    frags_path, _ = frags_2d
+
+    offsets = [[1, 0], [0, 1], [1, 2], [2, 1], [3, 0], [0, 3], [1, 4], [4, 1]]
+    affs = np.random.default_rng(5).random((len(offsets), 512, 512))
+    affs = affs.astype(np.float32)
+    # Only the neighborhood is read from the stored affs; the arrays are passed in.
+    affs_path = write_affs(
+        tmp_path / "test.zarr" / "affs", affs[:, :10, :10], neighborhood=offsets
+    )
+    frags = (np.indices((512, 512)).sum(axis=0) % 2 + 1).astype(np.uint64)
+
+    def peak_bytes(score_offsets) -> int:
+        task = make_task(
+            sqlite_db_2d,
+            frags_path,
+            affs_path,
+            {"aff": [Coordinate(offset) for offset in score_offsets]},
+            reduction,
+        )
+        tracemalloc.start()
+        try:
+            edges = agglomerate(task, affs, frags)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert set(edges) == {(1, 2)}
+        return peak
+
+    assert peak_bytes(offsets) < 1.5 * peak_bytes(offsets[:1])
+
+
+def test_agglomerate_median_of_integer_affs_does_not_overflow(
+    frags_2d, sqlite_db_2d, tmp_path
+):
+    """The two middle values are halved before they are added, so a median of
+    uint16 affinities at the top of their range does not wrap around."""
+    frags_path, _ = frags_2d
+
+    affs = np.zeros((2, 10, 10), dtype=np.uint16)
+    affs[1, 0:2, 1] = 65535  # (0, 1) boundary voxels
+    affs_path = write_affs(tmp_path / "test.zarr" / "affs", affs)
+
+    frags = np.full((10, 10), 2, dtype=np.uint64)
+    frags[:2, :2] = 1
+
+    task = make_task(
+        sqlite_db_2d, frags_path, affs_path, {"aff": [Coordinate(0, 1)]}, "median"
+    )
+
+    assert agglomerate(task, affs, frags)[(1, 2)]["aff"] == 65535
+
+
 def test_agglomerate_separate_scores_stay_separate(frags_2d, sqlite_db_2d, tmp_path):
     """Each score name aggregates only its own offsets."""
     frags_path, _ = frags_2d
@@ -499,11 +636,12 @@ def make_frags(layout) -> np.ndarray:
     ],
     ids=["one_offset", "pooled_offsets", "split_scores"],
 )
+@pytest.mark.parametrize("reduction", list(REDUCE))
 def test_agglomerate_matches_bruteforce(
-    frags_2d, sqlite_db_2d, tmp_path, layout, scores
+    frags_2d, sqlite_db_2d, tmp_path, layout, scores, reduction
 ):
     """The cantor-paired, boundary-only accumulation agrees with a per-voxel dict
-    walk, across fragment layouts and score groupings."""
+    walk, across fragment layouts, score groupings and reductions."""
     frags_path, _ = frags_2d
 
     # Random affinities so the per-pair means are all distinct -constant affs
@@ -512,10 +650,12 @@ def test_agglomerate_matches_bruteforce(
     affs_path = write_affs(tmp_path / "test.zarr" / "affs", affs)
 
     frags = make_frags(layout)
-    task = make_task(sqlite_db_2d, frags_path, affs_path, scores)
+    task = make_task(sqlite_db_2d, frags_path, affs_path, scores, reduction)
 
     edges = agglomerate(task, affs, frags)
-    expected = reference_edges(task.affs_data.neighborhood, scores, affs, frags)
+    expected = reference_edges(
+        task.affs_data.neighborhood, scores, affs, frags, reduction
+    )
 
     # An edge exists iff some score found boundary voxels for it
     assert set(edges) == {pair for pairs in expected.values() for pair in pairs}
