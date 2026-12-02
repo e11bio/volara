@@ -11,6 +11,7 @@ with it is should provide evidence that the optimization gives the same output.
 """
 
 import sqlite3
+import tracemalloc
 
 import networkx as nx
 import numpy as np
@@ -335,15 +336,9 @@ def test_agglomerate_weight_is_mean_over_all_boundary_voxels(
     assert edges[(1, 2)]["aff"] == pytest.approx(0.4)
 
 
-@pytest.mark.parametrize(
-    "reduction, expected",
-    [("mean", 0.45), ("min", 0.1), ("median", 0.5), ("max", 0.7)],
-)
-def test_agglomerate_reduction_pools_offsets(
-    frags_2d, sqlite_db_2d, tmp_path, reduction, expected
-):
-    """Each reduction runs over the boundary voxels of all a score's offsets
-    pooled; with an even count the median is the mean of the two middle values.
+def test_agglomerate_median_pools_offsets(frags_2d, sqlite_db_2d, tmp_path):
+    """The median runs over the boundary voxels of all a score's offsets pooled;
+    with an even count it is the mean of the two middle values.
 
     Fragment 1 is the top-left 2x2 corner of fragment 2: the two (1, 0) boundary
     voxels hold 0.1 and 0.4, the two (0, 1) ones 0.6 and 0.7. Pooled, the median
@@ -365,13 +360,92 @@ def test_agglomerate_reduction_pools_offsets(
         frags_path,
         affs_path,
         {"aff": [Coordinate(1, 0), Coordinate(0, 1)]},
-        reduction,
+        "median",
     )
 
     edges = agglomerate(task, affs, frags)
 
     assert set(edges) == {(1, 2)}
-    assert edges[(1, 2)]["aff"] == pytest.approx(expected)
+    assert edges[(1, 2)]["aff"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("reduction", list(REDUCE))
+def test_agglomerate_nan_affinity_propagates(
+    frags_2d, sqlite_db_2d, tmp_path, reduction
+):
+    """A NaN boundary affinity makes the pair's score NaN under every reduction,
+    as numpy's own reductions take it, and leaves the other pairs alone.
+
+    Pair (1, 2) holds 0.2, NaN and 0.4 across (0, 1) and two zeros across
+    (1, 0); sorted with NaN last, its middle value would be 0.2. Pair (2, 3)
+    holds only 0.5.
+    """
+    frags_path, _ = frags_2d
+
+    affs = np.zeros((2, 10, 10), dtype=np.float32)
+    affs[1, 0:3, 1] = [0.2, np.nan, 0.4]  # (0, 1) boundary of (1, 2)
+    affs[0, 4, :] = 0.5  # (1, 0) boundary of (2, 3)
+    affs_path = write_affs(tmp_path / "test.zarr" / "affs", affs)
+
+    frags = np.full((10, 10), 2, dtype=np.uint64)
+    frags[:3, :2] = 1
+    frags[5:, :] = 3
+
+    task = make_task(
+        sqlite_db_2d,
+        frags_path,
+        affs_path,
+        {"aff": [Coordinate(1, 0), Coordinate(0, 1)]},
+        reduction,
+    )
+
+    edges = agglomerate(task, affs, frags)
+
+    assert set(edges) == {(1, 2), (2, 3)}
+    assert np.isnan(edges[(1, 2)]["aff"])
+    assert edges[(2, 3)]["aff"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("reduction", ["mean", "min", "max"])
+def test_agglomerate_memory_does_not_grow_with_offsets(
+    frags_2d, sqlite_db_2d, tmp_path, reduction
+):
+    """The mean, min and max hold one offset's boundary voxels at a time, so a
+    score over eight offsets peaks at about the memory of a score over one.
+    Pooling every offset's boundary before reducing (as only the median must)
+    would peak several times higher.
+
+    On a checkerboard every offset with an odd coordinate sum crosses a boundary
+    at every voxel, so the boundary arrays dominate the peak."""
+    frags_path, _ = frags_2d
+
+    offsets = [[1, 0], [0, 1], [1, 2], [2, 1], [3, 0], [0, 3], [1, 4], [4, 1]]
+    affs = np.random.default_rng(5).random((len(offsets), 512, 512))
+    affs = affs.astype(np.float32)
+    # Only the neighborhood is read from the stored affs; the arrays are passed in.
+    affs_path = write_affs(
+        tmp_path / "test.zarr" / "affs", affs[:, :10, :10], neighborhood=offsets
+    )
+    frags = (np.indices((512, 512)).sum(axis=0) % 2 + 1).astype(np.uint64)
+
+    def peak_bytes(score_offsets) -> int:
+        task = make_task(
+            sqlite_db_2d,
+            frags_path,
+            affs_path,
+            {"aff": [Coordinate(offset) for offset in score_offsets]},
+            reduction,
+        )
+        tracemalloc.start()
+        try:
+            edges = agglomerate(task, affs, frags)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert set(edges) == {(1, 2)}
+        return peak
+
+    assert peak_bytes(offsets) < 1.5 * peak_bytes(offsets[:1])
 
 
 def test_agglomerate_median_of_integer_affs_does_not_overflow(

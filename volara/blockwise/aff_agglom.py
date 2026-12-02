@@ -73,7 +73,9 @@ class AffAgglom(BlockwiseTask):
     How each score reduces the affinities between two supervoxels to one
     value: the mean (the default), min, median or max over the boundary voxels
     of all the score's offsets, pooled. The median of an even count is the mean
-    of the two middle values, as ``numpy.median`` takes it.
+    of the two middle values, as ``numpy.median`` takes it. A rerun on the same
+    ``db`` with a different reduction keeps the stored scores; a new setting
+    needs a new output.
     """
 
     bulk_write: bool = False
@@ -187,54 +189,116 @@ class AffAgglom(BlockwiseTask):
             k_sum = k1 + k2
             return (k_sum * (k_sum + 1)) // 2 + k2, base_affinities[mask]
 
-        def reduce(
+        def group(cantor_pairings: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            """Each distinct pairing, and where in them each input falls."""
+            return np.unique(cantor_pairings, return_inverse=True)
+
+        def extremum(inverse: np.ndarray, size: int, weights: np.ndarray) -> np.ndarray:
+            """The min or max, per ``reduction``, of each group's weights."""
+            ufunc = np.minimum if self.reduction == "min" else np.maximum
+            values = np.empty(size, dtype=weights.dtype)
+            values[inverse] = weights  # one member of each group to start from
+            ufunc.at(values, inverse, weights)
+            return values
+
+        def median(
             cantor_pairings: np.ndarray, weights: np.ndarray
         ) -> tuple[np.ndarray, np.ndarray]:
-            """Each distinct pairing and its affinities reduced by ``reduction``."""
-            cantor_ids, inverse = np.unique(cantor_pairings, return_inverse=True)
+            """Each distinct pairing and the median of its weights: NaN if any of
+            them is NaN, as ``numpy.median`` takes it."""
+            cantor_ids, inverse = group(cantor_pairings)
             counts = np.bincount(inverse)
-            if self.reduction == "mean":
-                return cantor_ids, np.bincount(inverse, weights=weights) / counts
-            if self.reduction in ("min", "max"):
-                ufunc = np.minimum if self.reduction == "min" else np.maximum
-                values = np.empty(cantor_ids.size, dtype=weights.dtype)
-                values[inverse] = weights  # one member of each group to start from
-                ufunc.at(values, inverse, weights)
-                return cantor_ids, values
             # sorted by affinity, then stably by pairing: each pairing's
-            # affinities are a run in ascending order from starts to starts + counts.
-            # Only the second sort need be stable, which makes this faster than
-            # np.lexsort.
+            # affinities are a run in ascending order from starts to starts + counts,
+            # any NaN last. Only the second sort need be stable, which makes this
+            # faster than np.lexsort.
             by_weight = np.argsort(weights)
             ordered = weights[by_weight[np.argsort(inverse[by_weight], kind="stable")]]
             starts = np.cumsum(counts) - counts
             # each halved before adding, so integer affinities cannot overflow
             lower = ordered[starts + (counts - 1) // 2]
             upper = ordered[starts + counts // 2]
-            return cantor_ids, lower / 2 + upper / 2
+            last = ordered[starts + counts - 1]
+            return cantor_ids, np.where(np.isnan(last), last, lower / 2 + upper / 2)
 
-        neighborhood = list(self.affs_data.neighborhood)
-        boundaries = {
-            offset: boundary_affs(frags, affs[neighborhood.index(offset)], offset)
-            for offset in set(chain(*self.scores.values()))
-        }
-
-        for score_name, score_neighborhood in self.scores.items():
-            if not score_neighborhood:
-                continue
-            cantor_ids, values = reduce(
-                np.concatenate(
-                    [boundaries[offset][0] for offset in score_neighborhood]
-                ),
-                np.concatenate(
-                    [boundaries[offset][1] for offset in score_neighborhood]
-                ),
-            )
+        def add_edges(score_name: str, cantor_ids: np.ndarray, values: np.ndarray):
             for cantor_id, value in zip(cantor_ids, values, strict=True):
                 u, v = inv_cantor_number(int(cantor_id), dims=2)
                 rag.add_edge(
                     rev_mapping[u], rev_mapping[v], **{score_name: float(value)}
                 )
+
+        neighborhood = list(self.affs_data.neighborhood)
+
+        def offset_boundary(offset: Coordinate) -> tuple[np.ndarray, np.ndarray]:
+            return boundary_affs(frags, affs[neighborhood.index(offset)], offset)
+
+        if self.reduction == "median":
+            # Only the median needs every boundary affinity of a score at once.
+            for score_name, score_neighborhood in self.scores.items():
+                if not score_neighborhood:
+                    continue
+                pairings, weights = zip(
+                    *(offset_boundary(offset) for offset in score_neighborhood),
+                    strict=True,
+                )
+                add_edges(
+                    score_name,
+                    *median(np.concatenate(pairings), np.concatenate(weights)),
+                )
+            return
+
+        # The mean, min and max reduce one offset's boundary at a time, keeping
+        # only the per-pair results, then combine those across a score's offsets.
+        per_offset: dict[Coordinate, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        for offset in set(chain(*self.scores.values())):
+            pairings, weights = offset_boundary(offset)
+            cantor_ids, inverse = group(pairings)
+            counts = np.bincount(inverse)
+            if self.reduction == "mean":
+                values = np.bincount(inverse, weights=weights) / counts
+            else:
+                values = extremum(inverse, cantor_ids.size, weights)
+            per_offset[offset] = (cantor_ids, values, counts)
+            del pairings, weights, inverse
+
+        for score_name, score_neighborhood in self.scores.items():
+            if not score_neighborhood:
+                continue
+            offsets = [per_offset[offset] for offset in score_neighborhood]
+            cantor_ids, inverse = group(
+                np.concatenate([offset[0] for offset in offsets])
+            )
+            if self.reduction != "mean":
+                values = np.concatenate([offset[1] for offset in offsets])
+                add_edges(
+                    score_name, cantor_ids, extremum(inverse, cantor_ids.size, values)
+                )
+                continue
+            # The count-weighted mean of the offsets' means, summed in the order of
+            # the score's offsets as 2.2.0's builtin ``sum`` did on Python 3.12 and
+            # later (Neumaier's compensated sum), so the scores there are 2.2.0's.
+            # (Python 3.11's ``sum`` is uncompensated: it can differ in the last bit.)
+            totals = np.bincount(
+                inverse, weights=np.concatenate([offset[2] for offset in offsets])
+            )
+            total = np.zeros(cantor_ids.size)
+            compensation = np.zeros(cantor_ids.size)
+            start = 0
+            for _, values, counts in offsets:
+                at = inverse[start : start + counts.size]
+                start += counts.size
+                term = values * counts / totals[at]
+                partial = total[at] + term
+                compensation[at] += np.where(
+                    np.abs(total[at]) >= np.abs(term),
+                    (total[at] - partial) + term,
+                    (term - partial) + total[at],
+                )
+                total[at] = partial
+            compensate = (compensation != 0) & np.isfinite(compensation)
+            total[compensate] += compensation[compensate]
+            add_edges(score_name, cantor_ids, total)
 
     def agglomerate_in_block(
         self, block: Block, affs: Array, frags: Array, rag_provider: GraphProvider
