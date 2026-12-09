@@ -1,5 +1,6 @@
 """``BlockwiseTask.resource_tracking`` is handed to daisy, which then writes
-per-block resource figures beside the done markers."""
+per-block resource figures beside the done markers; ``uses_gpu`` asks it to
+measure the GPU as well."""
 
 import numpy as np
 import pytest
@@ -53,3 +54,21 @@ def test_tracking_off_keeps_only_the_done_markers(tmp_path):
 
     assert _array(task, "done").sum() == 4
     assert "wall_seconds" not in zarr.open_group(task.tracking_path, mode="r")
+
+
+@pytest.mark.parametrize("kwargs, expected", [({}, False), ({"uses_gpu": True}, True)])
+def test_uses_gpu_is_handed_to_daisy_and_off_by_default(tmp_path, kwargs, expected):
+    with _task(tmp_path, **kwargs).task(multiprocessing=False) as task:
+        assert task.uses_gpu is expected
+
+
+def test_changing_uses_gpu_keeps_the_completed_blocks(tmp_path):
+    measured = _task(tmp_path, uses_gpu=True)
+    measured.run_blockwise(multiprocessing=False)
+
+    task = _task(tmp_path)
+    assert task.task_name == measured.task_name
+    assert task.tracking_path == measured.tracking_path
+
+    states = task.run_blockwise(multiprocessing=False)
+    assert states[task.task_name].skipped_count == 4
