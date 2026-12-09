@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796836140344,
+  "lastUpdate": 1796848881396,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -663,6 +663,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 54.223,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "William Patton",
+            "username": "pattonw",
+            "email": "wllmpttn24@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8b2c6fb6ad8a5d0728be037f97d67c0757cfdf9e",
+          "message": "BlockwiseTask.uses_gpu: ask daisy to measure the GPU per block (#120)\n\nA task whose workers compute on a GPU sets uses_gpu=True; it is handed to\ndaisy.Task next to resource_tracking, and daisy then records each block's\npeak GPU memory and mean utilisation from NVML inside the worker. Off by\ndefault, so no other task touches NVML. The flag is no part of task_name:\nchanging it keeps the completed blocks and the outputs.\n\nNeeds daisy 2.0.3, which added Task(uses_gpu=...); the floor and the lock\nmove to it.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-09T20:31:30Z",
+          "url": "https://github.com/e11bio/volara/commit/8b2c6fb6ad8a5d0728be037f97d67c0757cfdf9e"
+        },
+        "date": 1796848879501,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 1123.756,
+            "range": "± 38.083",
+            "unit": "ms",
+            "extra": "interpreter startup 15.5 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 48.744,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
