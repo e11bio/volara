@@ -396,31 +396,22 @@ def test_the_bytes_of_two_tasks_on_one_csr_graph_sum_to_its_directory(bulk):
     assert (written(extract), written(agglom)) == sizes
     assert _graph_files(*pipeline.artifacts) == files()
 
-    # a second task that writes edges into the graph is told so, and the first
-    # which attributes are the other's: still one owner for every file
-    first = agglom.model_copy(update={"other_edge_attrs": ["distance"]})
+    # one task is assumed to write the edges of a graph. A second one claims
+    # the same parts: a known limit. The pipeline lists each part once, so its
+    # total stays what is on disk
     second = DistanceAgglom(
-        storage=db,
-        frags_data=extract.frags_data,
-        block_size=args[3],
-        context=args[4],
-        existing_edges=True,
+        storage=db, frags_data=extract.frags_data, block_size=args[3], context=args[4]
     )
-    assert first.artifacts == [db.edges(), db.edge_attr("aff")]
-    assert second.artifacts == [db.edge_attr("distance")]
-    shared = (extract + first + second).artifacts
-    assert len({a.key for a in shared}) == len(shared)
-    assert _graph_files(*shared) == files()
+    assert second.artifacts == agglom.artifacts
+    assert (pipeline + second).artifacts == pipeline.artifacts
+    assert _bytes(*(pipeline + second).artifacts) == frags + db.bytes
 
-    # dropping a task that owns only attributes blanks them and leaves the
-    # graph: the nodes, the edges, the other attributes
+    # an attribute part drops alone: the nodes, the edges and the other
+    # attributes stay, and its blanked array keeps its size
     nodes, edges = bulk.nodes(db), bulk.edges(db)
-    scores_only = agglom.model_copy(update={"existing_edges": True})
-    assert scores_only.artifacts == [db.edge_attr("aff")]
-    scores_only.drop()
+    db.edge_attr("aff").drop()
     assert bulk.nodes(db) == nodes and set(bulk.edges(db)) == set(edges)
     assert all(data.get("aff") is None for data in bulk.edges(db).values())
-    # the array of a blanked attribute keeps its size
     assert (written(extract), written(agglom)) == sizes
     assert _graph_files(*pipeline.artifacts) == files()
 

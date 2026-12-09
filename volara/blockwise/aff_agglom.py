@@ -79,33 +79,6 @@ class AffAgglom(BlockwiseTask):
     needs a new output.
     """
 
-    existing_edges: bool = False
-    """
-    Whether another task creates the edges of ``db`` and this one adds its
-    scores to them. It decides what this task owns (:attr:`artifacts`), and so
-    what dropping it removes:
-
-    - ``False`` (the default): this task creates the edges. It owns the
-      ``edges`` part and every edge attribute ``db`` declares, written here
-      or not, except ``other_edge_attrs``. Dropping it removes every edge.
-    - ``True``: it owns only the attributes it writes. Dropping it blanks
-      those and leaves every edge, the ones only this task added included:
-      they are part of the ``edges`` the other task owns, and go when that
-      task is dropped.
-
-    Set it on all but one of the tasks that write edges into one graph. A
-    task cannot find this out: the stored graph does not say which task
-    wrote an edge. It changes nothing about what the task computes or
-    writes, and does not invalidate what is stored.
-    """
-    other_edge_attrs: list[str] = []
-    """
-    Edge attributes of ``db`` that another task writes and owns, e.g. the
-    attributes of a task with ``existing_edges``. The task that creates the
-    edges leaves them out of its :attr:`artifacts`, so that no attribute has
-    two owners. Not used when ``existing_edges`` is set.
-    """
-
     bulk_write: bool = False
     """
     Whether to bulk-write to database (false by default). This removes/rebuilds
@@ -145,16 +118,16 @@ class AffAgglom(BlockwiseTask):
     @property
     def artifacts(self) -> list[Artifact]:
         """The edges of ``db`` and, each a part of its own, every edge
-        attribute ``db`` declares but ``other_edge_attrs``: the scores, and
-        the ones no task writes (``distance``), which every edge stores as
-        missing. With ``existing_edges``, the score attributes alone."""
-        if self.existing_edges:
-            return [self.db.edge_attr(name) for name in self.scores]
-        return list(
-            self.db.edge_parts(
-                [a for a in self.db.graph_attrs[1] if a not in self.other_edge_attrs]
-            )
-        )
+        attribute ``db`` declares: the scores, and the ones this task does
+        not write (``distance``), which every edge stores as missing.
+
+        One task is assumed to write the edges of a graph. Two edge-writing
+        tasks on one graph both report its edges, so their bytes overlap and
+        dropping either drops the edges of both: a known limit, to be lifted
+        later. ``Pipeline.artifacts`` lists each part once, so the total of
+        a pipeline stays exact even then.
+        """
+        return list(self.db.edge_parts())
 
     def agglomerate(self, affs: np.ndarray, frags: np.ndarray, rag: nx.Graph):
 

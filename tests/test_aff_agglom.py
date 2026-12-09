@@ -133,22 +133,6 @@ def test_aff_agglom_drop_edges(frags_2d, sqlite_db_2d, block_2d, tmp_path):
         sqlite_db_2d.edges(),
         *(sqlite_db_2d.edge_attr(name) for name in edge_attrs),
     ]
-    # attributes another task owns are left to it
-    others = [name for name in edge_attrs if name != "y_aff"]
-    assert task.model_copy(update={"other_edge_attrs": others}).artifacts == [
-        sqlite_db_2d.edges(),
-        sqlite_db_2d.edge_attr("y_aff"),
-    ]
-
-    # told that another task created the edges, it owns its scores alone:
-    # dropping it leaves the edge, the nodes and their attributes
-    scores_only = task.model_copy(update={"existing_edges": True})
-    assert scores_only.artifacts == [sqlite_db_2d.edge_attr("y_aff")]
-    scores_only.drop_artifacts()
-    g = sqlite_db_2d.open("r").read_graph()
-    assert g.number_of_nodes() == 2 and g.nodes[1]["size"] == 1
-    assert list(g.edges(data="y_aff")) == [(1, 2, None)]
-
     task.drop_artifacts()
 
     # Edges should be gone, nodes should remain

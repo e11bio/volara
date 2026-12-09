@@ -13,26 +13,29 @@ bytes it wrote are the sum of ``bytes`` over them, measured at any time after
 it ran: nothing is recorded between tasks.
 
 **Who owns which part of a graph.** Everything a graph stores belongs to
-exactly one part, and every part to at most one task, so the bytes of the
-tasks of a pipeline add up to what is stored with nothing counted twice:
+exactly one part, and every part to one task, so the bytes of the tasks of a
+pipeline add up to what is stored with nothing counted twice:
 
 - The task that creates the nodes owns ``nodes`` and every node attribute the
   graph declares, written or not: the graph stores a value, or a missing one,
   for each of them with every node. ``filtered``, which no task writes, is
   owned this way.
 - The task that creates the edges owns ``edges`` and every edge attribute the
-  graph declares, in the same way, except those it is told another task
-  writes. ``distance`` is owned this way when no task writes it.
-- A task that adds attributes to nodes or edges another task created owns
-  those attributes and nothing else. Dropping it leaves the graph.
+  graph declares, in the same way. ``distance`` is owned this way when the
+  task does not write it. Dropping that task drops the edges, and with them
+  every edge attribute.
 
-A task cannot see which other tasks write into its graph, and what is stored
-does not say who wrote it, so which of these a task is comes from its
-configuration alone: see ``existing_edges`` and ``other_edge_attrs`` of
-:class:`~volara.blockwise.AffAgglom` and
-:class:`~volara.blockwise.DistanceAgglom`. Until a task creates edges, the
-edges of a graph have no owner; in a :class:`~volara.dbs.CSR` graph they are
-empty arrays by then.
+This assumes one task writes the edges of a graph. Two edge-writing tasks on
+one graph both report its edges, so their bytes overlap and dropping either
+drops the edges of both: a known limit, to be lifted later.
+``Pipeline.artifacts`` lists each part once, so the total of a pipeline
+stays exact even then.
+
+A part can also be one attribute alone (:meth:`~volara.dbs.DB.node_attr`,
+:meth:`~volara.dbs.DB.edge_attr`): what a task owns that adds an attribute to
+nodes or edges another task created. Dropping it leaves the graph. Until a
+task creates edges, the edges of a graph have no owner; in a
+:class:`~volara.dbs.CSR` graph they are empty arrays by then.
 
 Not artifacts: temporary files a task removes before it ends, worker logs and
 block tracking.
