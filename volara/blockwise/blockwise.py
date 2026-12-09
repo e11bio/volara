@@ -67,6 +67,20 @@ class BlockwiseTask(StrictBaseModel, ABC):
     the tracking group under :attr:`tracking_path` beside the done markers,
     and daisy prints them in its Resource Utilization panel after the run.
     """
+    uses_gpu: bool = False
+    """
+    Ask daisy to also measure the GPU for every block: the peak GPU memory
+    of the worker process while it ran the block (``gpu_mem_bytes``, summed
+    over its devices) and the mean utilisation of those devices
+    (``gpu_util_pct``), sampled from NVML inside the worker. Set it on a task
+    whose workers compute on a GPU; it has no effect without
+    :attr:`resource_tracking`. A worker NVML does not list on any device (no
+    GPU, no NVIDIA driver, a block that ran on the CPU) records no reading.
+
+    Like :attr:`resource_tracking` it only says what is measured: it is no
+    part of :attr:`task_name`, so changing it keeps the task's completed
+    blocks and outputs.
+    """
     block_timeout: float | None = None
     """
     Per-block timeout in seconds. ``None`` (the default) delegates to daisy's
@@ -369,6 +383,7 @@ class BlockwiseTask(StrictBaseModel, ABC):
                 max_workers=self.num_workers,
                 tracking_path=str(self.tracking_path),
                 resource_tracking=self.resource_tracking,
+                uses_gpu=self.uses_gpu,
                 skip_mask=(
                     self.skip_mask.array("r")[:] if self.skip_mask is not None else None
                 ),
