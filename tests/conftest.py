@@ -203,11 +203,11 @@ class BulkHarness:
         assert state.orphaned_count == 0
         assert state.completed_count > 0
 
-    def extract_frags(self, db, tag, bulk_write, block_size, context) -> np.ndarray:
+    def extract_frags_task(self, db, tag, bulk_write, block_size, context):
         from volara.blockwise import ExtractFrags
         from volara.datasets import Affs, Labels
 
-        task = ExtractFrags(
+        return ExtractFrags(
             db=db,
             affs_data=Affs(store=self.affs_path),
             frags_data=Labels(store=self.frags_path(tag)),
@@ -218,24 +218,28 @@ class BulkHarness:
             # their fragments, and hence their node rows, to be comparable.
             bulk_write=bulk_write,
         )
+
+    def extract_frags(self, db, tag, bulk_write, block_size, context) -> np.ndarray:
+        task = self.extract_frags_task(db, tag, bulk_write, block_size, context)
         self._run(task)
         return task.frags_data.array("r")[:]
 
-    def aff_agglom(self, db, tag, bulk_write, block_size, context) -> None:
+    def aff_agglom_task(self, db, tag, bulk_write, block_size, context):
         from volara.blockwise import AffAgglom
         from volara.datasets import Affs, Labels
 
-        self._run(
-            AffAgglom(
-                db=db,
-                frags_data=Labels(store=self.frags_path(tag)),
-                affs_data=Affs(store=self.affs_path),
-                block_size=block_size,
-                context=context,
-                scores=BULK_SCORES,
-                bulk_write=bulk_write,
-            )
+        return AffAgglom(
+            db=db,
+            frags_data=Labels(store=self.frags_path(tag)),
+            affs_data=Affs(store=self.affs_path),
+            block_size=block_size,
+            context=context,
+            scores=BULK_SCORES,
+            bulk_write=bulk_write,
         )
+
+    def aff_agglom(self, db, tag, bulk_write, block_size, context) -> None:
+        self._run(self.aff_agglom_task(db, tag, bulk_write, block_size, context))
 
     def pipeline(self, tag, bulk_write, block_size, context):
         """extract-frags then aff-agglom into one DB

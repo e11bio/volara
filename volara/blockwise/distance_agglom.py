@@ -9,7 +9,8 @@ from pydantic import Field
 from scipy.ndimage import laplace
 from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]  # scipy stubs omit cKDTree
 
-from ..datasets import Dataset, Labels
+from ..artifacts import Artifact
+from ..datasets import Labels
 from ..dbs import CSR, PostgreSQL, SQLite
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
@@ -78,11 +79,18 @@ class DistanceAgglom(BlockwiseTask):
         return self.context * self.frags_data.array("r").voxel_size
 
     @property
-    def output_datasets(self) -> list[Dataset]:
-        return []
+    def artifacts(self) -> list[Artifact]:
+        """The edges of ``storage`` and, each a part of its own, every edge
+        attribute ``storage`` declares: ``distance`` and the similarities,
+        and any this task does not write, which every edge stores as missing.
 
-    def drop_artifacts(self):
-        self.storage.drop_edges()
+        One task is assumed to write the edges of a graph. Two edge-writing
+        tasks on one graph both report its edges, so their bytes overlap and
+        dropping either drops the edges of both: a known limit, to be lifted
+        later. ``Pipeline.artifacts`` lists each part once, so the total of
+        a pipeline stays exact even then.
+        """
+        return list(self.storage.edge_parts())
 
     def label_distances(self, labels, voxel_size, dist_threshold=0.0):
         # First 0 out all voxel where the laplace is 0 (not an edge voxel)

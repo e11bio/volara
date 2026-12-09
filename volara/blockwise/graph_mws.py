@@ -12,6 +12,7 @@ import numpy as np
 from funlib.geometry import Coordinate, Roi
 from pydantic import Field
 
+from volara.artifacts import Artifact
 from volara.lut import LUT, LUTS
 from volara.segment_utils import replace_values
 
@@ -125,10 +126,15 @@ class GraphMWS(BlockwiseTask):
         # We currently can't process in blocks
         return 1
 
-    def drop_artifacts(self):
-        self.lut.drop()
+    @property
+    def artifacts(self) -> list[Artifact]:
+        """``lut``, and when there is an ``out_db`` its nodes and, each a
+        part of its own, every node attribute it declares. No edges are
+        written: the edges of ``out_db`` are not this task's."""
+        written: list[Artifact] = [self.lut]
         if self.out_db is not None:
-            self.out_db.drop()
+            written += self.out_db.node_parts()
+        return written
 
     def cluster_arrays(
         self,
@@ -383,9 +389,13 @@ class IterativeGraphMWS(BlockwiseTask):
         # We currently can't process in blocks
         return 1
 
-    def drop_artifacts(self):
-        self.lut.drop()
-        self.segments_db.drop()
+    @property
+    def artifacts(self) -> list[Artifact]:
+        return [
+            self.lut,
+            *self.segments_db.node_parts(),
+            *self.segments_db.edge_parts(),
+        ]
 
     @contextmanager
     def process_block_func(self):
@@ -676,9 +686,13 @@ class GraphMWSExtractFragments(BlockwiseTask):
         # We currently can't process in blocks
         return 1
 
-    def drop_artifacts(self):
-        self.lut.drop()
-        self.segments_db.drop()
+    @property
+    def artifacts(self) -> list[Artifact]:
+        return [
+            self.lut,
+            *self.segments_db.node_parts(),
+            *self.segments_db.edge_parts(),
+        ]
 
     @contextmanager
     def process_block_func(self):
@@ -877,8 +891,9 @@ class FragSegEdgeAgglom(BlockwiseTask):
         # We currently can't process in blocks
         return 1
 
-    def drop_artifacts(self):
-        self.segments_db.drop_edges()
+    @property
+    def artifacts(self) -> list[Artifact]:
+        return list(self.segments_db.edge_parts())
 
     @contextmanager
     def process_block_func(self):

@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 import daisy
 import networkx as nx
 
+from ..artifacts import Artifact, unique
+
 if TYPE_CHECKING:
     from .blockwise import BlockwiseTask
 
@@ -118,6 +120,20 @@ class Pipeline:
             return daisy.run_blockwise(
                 all_tasks, multiprocessing=False, return_states=True
             )
+
+    @property
+    def artifacts(self) -> list[Artifact]:
+        """
+        What the tasks of the pipeline write: the
+        :attr:`~BlockwiseTask.artifacts` of every task in running order, each
+        location and part once. The sum of their ``bytes`` is what the
+        pipeline has stored.
+        """
+        return unique(
+            artifact
+            for task in nx.topological_sort(self.task_graph)
+            for artifact in task.artifacts
+        )
 
     def drop(self, drop_outputs: bool = True):
         """

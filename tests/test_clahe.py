@@ -34,6 +34,7 @@ def test_clahe_init_and_drop(tmp_path):
     task, _, out_path = _make_clahe_task(tmp_path)
     task.init()
     assert out_path.exists()
+    assert [a.paths for a in task.artifacts] == [[out_path]]
     task.drop_artifacts()
     assert not out_path.exists()
 

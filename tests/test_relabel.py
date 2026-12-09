@@ -37,6 +37,7 @@ def test_relabel_init_and_drop(labels_2d, tmp_path):
     )
     task.init()
     assert seg_path.exists()
+    assert [a.paths for a in task.artifacts] == [[seg_path]]
     task.drop_artifacts()
     assert not seg_path.exists()
 

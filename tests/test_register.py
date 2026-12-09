@@ -30,6 +30,20 @@ def test_apply_shift_api_conformance():
         assert hasattr(ApplyShift, attr), f"Missing {attr}"
 
 
+def test_apply_shift_declares_what_it_writes_not_what_it_reads(tmp_path):
+    from volara.datasets import Raw
+
+    store = tmp_path / "data.zarr"
+    task = ApplyShift(
+        intensities=Raw(store=store / "raw"),
+        shifts=Raw(store=store / "shifts"),
+        aligned=Raw(store=store / "aligned"),
+        interp_shifts=Raw(store=store / "interp"),
+    )
+    assert task.artifacts == [task.aligned, task.interp_shifts]
+    assert task.output_datasets == task.artifacts
+
+
 def test_compute_shift_zero_shift():
     """Identical images produce ~0 shift for channel 0 (both channels use same target)."""
     # Create a structured 3D image (C=2, Z=9, Y=9, X=9) - divisible by 3 as required
