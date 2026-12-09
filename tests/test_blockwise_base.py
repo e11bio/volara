@@ -104,6 +104,15 @@ def test_worker_func_closure_does_not_capture_the_task(tmp_path):
     assert callable(cloudpickle.loads(cloudpickle.dumps(run_worker)))
 
 
+def test_a_task_declares_no_artifacts_unless_it_says_so(tmp_path):
+    class Silent(DummyTask):
+        drop_artifacts = BlockwiseTask.drop_artifacts
+
+    task = Silent()
+    assert task.artifacts == [] and task.output_datasets == []
+    task.drop_artifacts()  # nothing declared: nothing dropped
+
+
 DROP_ARTIFACTS_CALLS: list[str] = []
 
 

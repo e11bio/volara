@@ -269,7 +269,8 @@ def test_lambda_task_init_out_false_skips_prepare_and_drop(tmp_path):
         "init_out=False should not recreate the output array"
     )
 
-    # drop_artifacts() should not remove the output
+    # the array is written, so it is declared, but it is not the task's to remove
+    assert task.artifacts == [task.out_data]
     task.drop_artifacts()
     assert out_path.exists(), "init_out=False should not drop the output array"
 

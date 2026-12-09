@@ -46,6 +46,7 @@ def test_distance_agglom_drop(labels_2d, block_2d, tmp_path):
     g = db.open("r").read_graph()
     assert g.number_of_nodes() == 4
     assert g.number_of_edges() >= 1
+    assert task.artifacts == [db.edges()]
 
     task.drop_artifacts()
 

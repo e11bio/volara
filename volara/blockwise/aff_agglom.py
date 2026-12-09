@@ -13,7 +13,8 @@ from funlib.math import inv_cantor_number
 from funlib.persistence.arrays import Array
 from pydantic import Field
 
-from ..datasets import Affs, Dataset, Labels
+from ..artifacts import Artifact
+from ..datasets import Affs, Labels
 from ..dbs import CSR, GraphProvider, PostgreSQL, SQLite
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
@@ -115,11 +116,11 @@ class AffAgglom(BlockwiseTask):
         return self.context * self.frags_data.array("r").voxel_size
 
     @property
-    def output_datasets(self) -> list[Dataset]:
-        return []
-
-    def drop_artifacts(self):
-        self.db.drop_edges()
+    def artifacts(self) -> list[Artifact]:
+        """The edges of ``db`` with its edge attributes: the scores, and any
+        other attribute ``db`` declares, which every edge written here stores
+        as missing."""
+        return [self.db.edges()]
 
     def agglomerate(self, affs: np.ndarray, frags: np.ndarray, rag: nx.Graph):
 

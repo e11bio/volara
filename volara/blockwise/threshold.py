@@ -4,7 +4,8 @@ from typing import Literal
 import numpy as np
 from funlib.geometry import Coordinate, Roi
 
-from ..datasets import Dataset, Labels, Raw
+from ..artifacts import Artifact
+from ..datasets import Labels, Raw
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
 
@@ -57,11 +58,8 @@ class Threshold(BlockwiseTask):
         return Coordinate((0,) * self.write_size.dims)
 
     @property
-    def output_datasets(self) -> list[Dataset]:
+    def artifacts(self) -> list[Artifact]:
         return [self.mask]
-
-    def drop_artifacts(self):
-        self.mask.drop()
 
     def init(self):
         self.init_out_array()

@@ -130,6 +130,13 @@ def rm(path: UPath | Path, recursive: bool = True) -> None:
         pass
 
 
+def stored_bytes(path: UPath | Path) -> int:
+    """The bytes stored at ``path`` now, wherever it lives: the size of a file,
+    or of every file under a directory. ``0`` when nothing is there."""
+    upath = to_upath(path)
+    return int(upath.fs.du(upath.path))
+
+
 # --- the cast to a local path ----------------------------------------------
 
 # Where a URL that a local-only consumer receives is mapped on the local

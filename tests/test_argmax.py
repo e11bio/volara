@@ -37,6 +37,7 @@ def test_argmax_init_and_drop(tmp_path):
     )
     task.init()
     assert sem_path.exists()
+    assert [a.paths for a in task.artifacts] == [[sem_path]]
     task.drop_artifacts()
     assert not sem_path.exists()
 

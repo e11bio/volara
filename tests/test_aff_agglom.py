@@ -125,6 +125,8 @@ def test_aff_agglom_drop_edges(frags_2d, sqlite_db_2d, block_2d, tmp_path):
     assert g.number_of_edges() == 1
 
     task = make_task(sqlite_db_2d, frags_path, affs_path, {"y_aff": [Coordinate(1, 0)]})
+    # the edges of a graph whose nodes another task wrote, with its edge attributes
+    assert task.artifacts == [sqlite_db_2d.edges(["distance", "y_aff"])]
     task.drop_artifacts()
 
     # Edges should be gone, nodes should remain

@@ -10,6 +10,7 @@ from funlib.geometry import Coordinate, Roi
 from funlib.persistence.graphs import CSRGraphDataBase
 from pydantic import Field, model_validator
 
+from ..artifacts import Artifact
 from ..dbs import CSR, GraphProvider, PostgreSQL, SQLite
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
@@ -179,8 +180,12 @@ class EdgeSimilarity(BlockwiseTask):
     def context_size(self) -> Coordinate:
         return Coordinate((0,) * self.block_size.dims)
 
-    def drop_artifacts(self):
-        self.out_db.drop()
+    @property
+    def artifacts(self) -> list[Artifact]:
+        """The nodes and the edges of ``out_db``: the task copies the nodes
+        of ``db`` there and writes the scored edges, so the whole of
+        ``out_db`` is its own."""
+        return [self.out_db.nodes(), self.out_db.edges()]
 
     def init(self) -> None:
         self.out_db.init()

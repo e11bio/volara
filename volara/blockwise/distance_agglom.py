@@ -9,7 +9,8 @@ from pydantic import Field
 from scipy.ndimage import laplace
 from scipy.spatial import cKDTree  # ty: ignore[unresolved-import]  # scipy stubs omit cKDTree
 
-from ..datasets import Dataset, Labels
+from ..artifacts import Artifact
+from ..datasets import Labels
 from ..dbs import CSR, PostgreSQL, SQLite
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
@@ -78,11 +79,8 @@ class DistanceAgglom(BlockwiseTask):
         return self.context * self.frags_data.array("r").voxel_size
 
     @property
-    def output_datasets(self) -> list[Dataset]:
-        return []
-
-    def drop_artifacts(self):
-        self.storage.drop_edges()
+    def artifacts(self) -> list[Artifact]:
+        return [self.storage.edges()]
 
     def label_distances(self, labels, voxel_size, dist_threshold=0.0):
         # First 0 out all voxel where the laplace is 0 (not an edge voxel)

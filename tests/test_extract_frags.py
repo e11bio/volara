@@ -127,6 +127,12 @@ def test_extract_frags_init_and_drop(affs_2d, tmp_path):
     task.init()
     assert frags_path.exists()
     assert db.path.exists()
+    # the array, and the nodes of the graph with every node attribute it declares
+    assert task.artifacts == [
+        task.frags_data,
+        db.nodes(["position", "size", "filtered"]),
+    ]
+    assert task.output_datasets == [task.frags_data]
 
     task.drop_artifacts()
     assert not frags_path.exists()

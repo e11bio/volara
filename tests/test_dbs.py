@@ -85,14 +85,38 @@ def test_dbs(db_type: str, tmp_path):
     assert g2.nodes[0]["position"] == (0, 0)
     assert g2.nodes[1]["position"] == (1, 1)
 
-    db.drop_edges()
+    # a part is a table or a column here: it has no file and no size of its own
+    for part in (db.nodes(), db.edges(), db.node_attr("color"), db.edge_attr("y_aff")):
+        assert part.paths is None and part.bytes is None
+    # an attribute alone cannot be dropped: nothing is removed in its place
+    with pytest.raises(NotImplementedError, match="edge attr 'y_aff' alone"):
+        db.edge_attr("y_aff").drop()
+    assert db.open("r").read_graph().edges[0, 1]["y_aff"] == 0.5
+    if isinstance(db, SQLite):
+        # the whole database is its file, SQLite's side files and its metadata
+        (tmp_path / "db.sqlite-wal").write_bytes(b"w" * 3)
+        (tmp_path / "db.sqlite-shm").write_bytes(b"s" * 5)
+        files = [f for f in tmp_path.iterdir() if f.is_file()]
+        assert {f.name for f in files} == {
+            "db.sqlite",
+            "db.sqlite-wal",
+            "db.sqlite-shm",
+            "db-meta.json",
+        }
+        assert db.bytes == sum(f.stat().st_size for f in files)
+    else:
+        assert db.paths is None and db.bytes is None
+
+    # the edges part drops the edges and keeps the nodes
+    db.edges().drop()
     graph_provider = db.open("r")
     g3 = graph_provider.read_graph()
 
     assert g3.number_of_nodes() == 2
     assert g3.number_of_edges() == 0
 
-    db.drop()
+    # the nodes part is the graph: without nodes nothing else means anything
+    db.nodes().drop()
     with pytest.raises(RuntimeError):
         db.open("r")
 
@@ -257,6 +281,167 @@ def test_csr_drop_edges_and_drop(bulk):
     assert not db.local.exists()
     with pytest.raises(RuntimeError):
         db.open("r")
+
+
+def _file_bytes(path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def _paths(*parts) -> list:
+    """The paths of parts that have files of their own."""
+    return [path for part in parts for path in part.paths]
+
+
+def _bytes(*parts) -> int:
+    return sum(part.bytes for part in parts)
+
+
+def test_the_bytes_of_two_tasks_on_one_csr_graph_sum_to_its_directory(bulk):
+    """ExtractFrags writes the nodes and AffAgglom the edges of one graph. Each
+    task's bytes are those of its own artifacts, measured after the fact, and
+    together they are what is on disk: nothing twice, nothing left out. A rerun
+    over the existing output changes neither."""
+    from funlib.geometry import Coordinate
+
+    from volara.blockwise import DistanceAgglom
+
+    db = bulk.db("csr", csr=True)
+    args = (db, "csr", False, Coordinate(10, 10), Coordinate(2, 2))
+    extract, agglom = bulk.extract_frags_task(*args), bulk.aff_agglom_task(*args)
+    assert extract.artifacts == [extract.frags_data, db.nodes()]
+    assert agglom.artifacts == [db.edges()]
+    assert (extract + agglom).artifacts == extract.artifacts + agglom.artifacts
+    # a second task that writes the same edges adds nothing to the pipeline's list
+    other = DistanceAgglom(
+        storage=db, frags_data=extract.frags_data, block_size=args[3], context=args[4]
+    )
+    assert (extract + agglom + other).artifacts == (extract + agglom).artifacts
+    assert [a.bytes for a in (extract + agglom).artifacts] == [0, 0, 0]
+
+    def written(task) -> int:
+        return _bytes(*task.artifacts)
+
+    bulk._run(extract)
+    bulk._run(agglom)
+    frags = _file_bytes(bulk.frags_path("csr"))
+    nodes, edges = db.nodes().bytes, db.edges().bytes
+    assert nodes > 0 and edges > 0 and frags > 0
+    assert written(extract) == frags + nodes
+    assert written(agglom) == edges
+    assert nodes + edges == _file_bytes(db.local) == db.bytes
+    assert _bytes(*(extract + agglom).artifacts) == frags + db.bytes
+
+    # a rerun over what is there: every block again, the same output
+    for task in (extract, agglom):
+        task.drop(drop_outputs=False)
+        bulk._run(task)
+    assert (written(extract), written(agglom)) == (frags + nodes, edges)
+    assert nodes + edges == _file_bytes(db.local)
+
+    # dropping the task that added the edges leaves the nodes as they were
+    stored = bulk.nodes(db)
+    agglom.drop()
+    assert bulk.nodes(db) == stored and not bulk.edges(db)
+    assert db.edges().bytes < edges
+    # dropping the task that created the nodes removes the graph and the array
+    extract.drop()
+    assert not db.local.exists() and not bulk.frags_path("csr").exists()
+    assert written(extract) == written(agglom) == db.bytes == 0
+
+
+def test_csr_parts_are_files_and_an_attribute_is_dropped_alone(tmp_path):
+    """Nodes, edges and each attribute of a CSR graph are arrays of their own,
+    and an attribute kept in `extra_fields` is a directory of its own: each
+    part reports its files, and dropping the attribute leaves the graph."""
+    import numpy as np
+    from funlib.persistence.graphs import CSRGraphDataBase
+
+    from volara.dbs import CSR
+
+    path = tmp_path / "rag.csr"
+    ids = np.array([3, 1, 2], dtype=np.uint64)
+    CSRGraphDataBase.from_arrays(
+        path,
+        ids,
+        {"position": np.arange(9.0).reshape(3, 3), "size": np.array([4, 5, 6])},
+        np.array([1, 2], dtype=np.uint64),
+        np.array([2, 3], dtype=np.uint64),
+        {
+            "adj_weight": np.array([0.5, 0.25]),
+            "lr_weight": np.array([1.0, 2.0]),
+        },
+        cell_size=10.0,
+    ).close()
+    files = {f.name: f for f in path.rglob("*") if f.is_file()}
+    db = CSR(
+        path=path,
+        node_attrs={"size": "int"},
+        edge_attrs={"adj_weight": "float", "lr_weight": "float"},
+        extra_fields=[tmp_path / "model-a", tmp_path / "model-b"],
+    )
+
+    # one attribute is one array
+    assert db.node_attr("size").paths == [files["node_size.npy"]]
+    assert db.edge_attr("adj_weight").paths == [files["edge_adj_weight.npy"]]
+    assert (
+        db.edge_attr("adj_weight").bytes == files["edge_adj_weight.npy"].stat().st_size
+    )
+    assert db.edge_attr("never_written").bytes == 0
+    # nodes and edges take the attributes written with them, and no others
+    assert set(_paths(db.edges(["lr_weight"]))) == {
+        files[name] for name in ("indptr.npy", "nbr.npy", "edge_lr_weight.npy")
+    }
+    assert not set(_paths(db.nodes(["position"]))) & set(_paths(db.edges()))
+    # together the parts are every file of the graph, each once
+    attrs = [
+        db.node_attr("size"),
+        db.edge_attr("adj_weight"),
+        db.edge_attr("lr_weight"),
+    ]
+    parts = [db.nodes(["position"]), db.edges([]), *attrs]
+    assert sorted(_paths(*parts)) == sorted(files.values())
+    assert _bytes(*parts) == _file_bytes(path) == db.bytes
+
+    # an attribute alone in a directory of extra fields is that directory
+    embedding = np.arange(12, dtype=np.float32).reshape(3, 4)
+    CSR(path=path, extra_fields=tmp_path / "model-a").open("r+").write_node_arrays(
+        ids, embedding=embedding
+    )
+    assert db.node_attr("embedding").paths == [tmp_path / "model-a"]
+    assert db.node_attr("embedding").bytes == _file_bytes(tmp_path / "model-a") > 0
+    assert db.bytes == _file_bytes(path)  # extra fields are not part of the graph
+    # attributes that share a directory are each their own array in it
+    CSR(path=path, extra_fields=tmp_path / "model-b").open("r+").write_node_arrays(
+        ids, label=np.array([7, 8, 9]), score=np.array([0.1, 0.2, 0.3])
+    )
+    (label,) = _paths(db.node_attr("label"))
+    assert label.parent == tmp_path / "model-b" and label.name.startswith("node_label-")
+    assert db.node_attr("label").bytes == label.stat().st_size
+
+    # dropping the attribute removes it and leaves the graph and the others
+    db.node_attr("embedding").drop()
+    assert not (tmp_path / "model-a").exists()
+    assert {f.name: f for f in path.rglob("*") if f.is_file()} == files
+    assert sorted(
+        CSR(path=path, extra_fields=tmp_path / "model-b").open("r").node_attrs
+    ) == [
+        "label",
+        "position",
+        "score",
+        "size",
+    ]
+    db.node_attr("embedding").drop()  # nothing stored: no error
+    # what cannot be removed alone raises, and removes nothing
+    for part in (
+        db.node_attr("label"),
+        db.node_attr("size"),
+        db.edge_attr("lr_weight"),
+    ):
+        with pytest.raises(NotImplementedError, match="alone"):
+            part.drop()
+    assert label.exists() and {f for f in path.rglob("*") if f.is_file()} == set(
+        files.values()
+    )
 
 
 def test_csr_arrays_are_rebuilt_once_per_task(bulk, monkeypatch):

@@ -19,6 +19,7 @@ from scipy.ndimage import (
 from skimage.measure import label as relabel
 from skimage.segmentation import watershed
 
+from ..artifacts import Artifact
 from ..datasets import Affs, Labels, Raw
 from ..dbs import CSR, PostgreSQL, SQLite
 from ..segment_utils import replace_values
@@ -264,9 +265,12 @@ class ExtractFrags(BlockwiseTask):
     def voxel_size(self) -> Coordinate:
         return self.affs_data.array("r").voxel_size
 
-    def drop_artifacts(self):
-        self.frags_data.drop()
-        self.db.drop()
+    @property
+    def artifacts(self) -> list[Artifact]:
+        """``frags_data``, and the nodes of ``db`` with its node attributes:
+        ``position`` and ``size``, and every other attribute ``db`` declares,
+        which each node written here stores as missing."""
+        return [self.frags_data, self.db.nodes()]
 
     def init(self):
         self.db.init()

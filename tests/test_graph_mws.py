@@ -19,8 +19,17 @@ def test_graph_mws_drop(sqlite_db_2d, tmp_path):
         lut=lut,
         weights={"y_aff": (1, 0)},
     )
+    assert config.artifacts == [lut]
     config.drop_artifacts()
     assert not lut.file.exists()
+
+    # with an out_db, the segments' nodes are written too: dropping removes it
+    out_db = sqlite_db_2d.model_copy(update={"path": tmp_path / "segments.sqlite"})
+    out_db.init()
+    config = config.model_copy(update={"out_db": out_db})
+    assert config.artifacts == [lut, out_db.nodes()]
+    config.drop_artifacts()
+    assert not out_db.local.exists()
 
 
 @pytest.mark.parametrize("y_bias", [0.5, -0.5])
