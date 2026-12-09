@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796072647331,
+  "lastUpdate": 1796834707864,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -593,6 +593,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 55.939,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Jeff Rhoades",
+            "username": "rhoadesScholar",
+            "email": "37990507+rhoadesScholar@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e7bbe8a9fcb1e2b761c57d407b0a285b341f97d8",
+          "message": "AffAgglom: configurable edge reduction (mean, min, median, max) (#115)\n\n* AffAgglom: configurable edge reduction (mean, min, median, max)\n\nAdds AffAgglom.reduction, default \"mean\" (unchanged behaviour up to\nfloating-point rounding). Each score reduces the affinities over the boundary\nvoxels of all its offsets, pooled. The brute-force test now covers every\nreduction.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* AffAgglom: faster min/max/median, no integer overflow in median\n\nmin and max reduce with np.minimum.at / np.maximum.at instead of a sort,\nand the median sorts by affinity then stably by pairing rather than with\nnp.lexsort, which sorts both keys stably. On a 128^3 block with 10^4\nfragments and 11 offsets this brings min and max down to about the time\nof the mean, and the median about 10% faster than before.\n\nThe two middle values of an even-count median are halved before they are\nadded, so integer affinities other than uint8 (which is converted to\nfloat32 earlier) cannot wrap around. Also fixes a stale comment that still\nnamed count_affs.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n* AffAgglom: reduce mean, min and max per offset; median propagates NaN\n\nOnly the median needs all of a score's boundary affinities at once. The\nmean, min and max now reduce each offset's boundary on its own, holding\none offset at a time, and combine the per-pair results across a score's\noffsets, so the default path's peak memory no longer grows with the\nnumber of offsets. The mean is again the count-weighted mean of the\noffsets' means, summed in offset order as the builtin sum does, so its\nscores match 2.2.0's.\n\nThe median of a pair with a NaN affinity is now NaN, as numpy.median\nand the other three reductions take it, rather than the middle of the\nvalues with NaN sorted last.\n\nTests: a NaN case for every reduction, a tracemalloc check that the mean,\nmin and max peak no higher over eight offsets than over one, and the\npooled-offsets case kept for the median only. The reduction docstring\nnotes that a rerun with a new setting needs a new output.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+          "timestamp": "2026-12-09T16:38:22Z",
+          "url": "https://github.com/e11bio/volara/commit/e7bbe8a9fcb1e2b761c57d407b0a285b341f97d8"
+        },
+        "date": 1796834706038,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 1278.764,
+            "range": "± 28.633",
+            "unit": "ms",
+            "extra": "interpreter startup 19.0 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 59.807,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
