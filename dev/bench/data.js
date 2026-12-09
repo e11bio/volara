@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796834707864,
+  "lastUpdate": 1796836140344,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -628,6 +628,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 59.807,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "William Patton",
+            "username": "pattonw",
+            "email": "wllmpttn24@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "d673e09b33eca108f9a059d2ff26b15fedbb7ba0",
+          "message": "Bump version to 2.3.0 (#117)\n\n2.3.0 adds AffAgglom's `reduction` field (mean, min, median or max), with\nthe default mean unchanged from 2.2.0. The API reference documents the field\nfrom its docstring, so no other file states the version or needs an entry.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-09T17:01:14Z",
+          "url": "https://github.com/e11bio/volara/commit/d673e09b33eca108f9a059d2ff26b15fedbb7ba0"
+        },
+        "date": 1796836123655,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 1374.361,
+            "range": "± 28.505",
+            "unit": "ms",
+            "extra": "interpreter startup 19.5 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 54.223,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
