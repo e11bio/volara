@@ -267,10 +267,12 @@ class ExtractFrags(BlockwiseTask):
 
     @property
     def artifacts(self) -> list[Artifact]:
-        """``frags_data``, and the nodes of ``db`` with its node attributes:
-        ``position`` and ``size``, and every other attribute ``db`` declares,
-        which each node written here stores as missing."""
-        return [self.frags_data, self.db.nodes()]
+        """``frags_data``, the nodes of ``db`` and, each a part of its own,
+        every node attribute ``db`` declares: ``size``, which is written, and
+        the others (``filtered``, and those of ``db.node_attrs``), which each
+        node written here stores as missing. This task creates the graph, so
+        the node attributes no task writes are its own."""
+        return [self.frags_data, *self.db.node_parts()]
 
     def init(self):
         self.db.init()

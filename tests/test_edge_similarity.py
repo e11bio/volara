@@ -492,9 +492,12 @@ def test_drop_removes_the_scored_graph_and_keeps_the_source(tmp_path, lattice):
     )
     run(task)
     assert isinstance(task.out_db, CSR) and isinstance(task.db, CSR)
-    # the nodes and the edges of out_db are everything the run wrote there
-    assert task.artifacts == [task.out_db.nodes(), task.out_db.edges()]
-    files = [f for f in task.out_db.local.rglob("*") if f.is_file()]
+    # it creates out_db: every part of it, each attribute a part of its own,
+    # and together they are every file the run wrote there, each once
+    scored = task.out_db
+    assert task.artifacts == [*scored.node_parts(), *scored.edge_parts()]
+    assert scored.edge_attr("lr_similarity") in task.artifacts
+    files = [f for f in scored.local.rglob("*") if f.is_file()]
     assert sorted(f for a in task.artifacts for f in a.paths or []) == sorted(files)
     task.drop()
     assert not task.out_db.local.exists()

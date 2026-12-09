@@ -164,7 +164,9 @@ class BlockwiseTask(StrictBaseModel, ABC):
         Everything this task writes: whole arrays
         (:class:`~volara.datasets.Dataset`), look up tables
         (:class:`~volara.lut.LUT`) and, for a graph, the parts of it the task
-        writes (:class:`~volara.dbs.GraphPart`: nodes, edges, one attribute).
+        writes (:class:`~volara.dbs.GraphPart`: the nodes, the edges, and
+        each attribute as a part of its own). No two tasks name the same
+        part; :mod:`volara.artifacts` says which task owns which.
         A task that writes nothing has none, which is the default.
 
         :meth:`drop_artifacts` removes exactly these, and the bytes the task
@@ -186,9 +188,11 @@ class BlockwiseTask(StrictBaseModel, ABC):
         """
         A helper function to reset anything produced by a task
         to a clean state equivalent to not having run the task at all:
-        every one of :attr:`artifacts` is dropped, and nothing another task
-        wrote. Dropping a task that added edges to a graph leaves the nodes;
-        dropping the task that created the nodes removes the graph (see
+        every one of :attr:`artifacts` is dropped, and nothing else.
+        Dropping a task that added attributes to a graph leaves its nodes,
+        its edges and the other attributes; dropping the task that created
+        the edges leaves the nodes and their attributes; dropping the task
+        that created the nodes removes the graph (see
         :meth:`volara.dbs.GraphPart.drop`).
         """
         drop_all(self.artifacts)

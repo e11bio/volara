@@ -12,6 +12,28 @@ the list of what a task writes. Its ``drop`` removes exactly those, and the
 bytes it wrote are the sum of ``bytes`` over them, measured at any time after
 it ran: nothing is recorded between tasks.
 
+**Who owns which part of a graph.** Everything a graph stores belongs to
+exactly one part, and every part to at most one task, so the bytes of the
+tasks of a pipeline add up to what is stored with nothing counted twice:
+
+- The task that creates the nodes owns ``nodes`` and every node attribute the
+  graph declares, written or not: the graph stores a value, or a missing one,
+  for each of them with every node. ``filtered``, which no task writes, is
+  owned this way.
+- The task that creates the edges owns ``edges`` and every edge attribute the
+  graph declares, in the same way, except those it is told another task
+  writes. ``distance`` is owned this way when no task writes it.
+- A task that adds attributes to nodes or edges another task created owns
+  those attributes and nothing else. Dropping it leaves the graph.
+
+A task cannot see which other tasks write into its graph, and what is stored
+does not say who wrote it, so which of these a task is comes from its
+configuration alone: see ``existing_edges`` and ``other_edge_attrs`` of
+:class:`~volara.blockwise.AffAgglom` and
+:class:`~volara.blockwise.DistanceAgglom`. Until a task creates edges, the
+edges of a graph have no owner; in a :class:`~volara.dbs.CSR` graph they are
+empty arrays by then.
+
 Not artifacts: temporary files a task removes before it ends, worker logs and
 block tracking.
 """
@@ -38,10 +60,11 @@ class Artifact(Protocol):
 
     @property
     def paths(self) -> list[UPath] | None:
-        """The files and directories this artifact is stored in, existing or
-        not. ``None`` when it has no path of its own: a PostgreSQL database, a
-        part of an SQL database (a table or a column, not a file), an array
-        served by cloud-volume."""
+        """The files and directories this artifact is stored in: the location
+        of an array or a look up table, existing or not, and for a graph or a
+        part of one the files that exist now. ``None`` when it has no path of
+        its own: a PostgreSQL database, a part of an SQL database (a table or
+        a column, not a file), an array served by cloud-volume."""
         ...
 
     @property
@@ -65,7 +88,9 @@ def bytes_of(paths: Iterable[UPath] | None) -> int | None:
 
 
 def unique(artifacts: Iterable[Artifact]) -> list[Artifact]:
-    """``artifacts`` in order, each :attr:`~Artifact.key` once."""
+    """``artifacts`` in order, each :attr:`~Artifact.key` once. A key names
+    one stored thing and no two parts of a graph share a file, so the bytes
+    of the result count nothing twice."""
     seen: dict[tuple[str, ...], Artifact] = {}
     for artifact in artifacts:
         seen.setdefault(artifact.key, artifact)
@@ -73,22 +98,29 @@ def unique(artifacts: Iterable[Artifact]) -> list[Artifact]:
 
 
 def drop_all(artifacts: Iterable[Artifact]) -> None:
-    """Drop every artifact. Dropping the nodes of a graph removes the graph
-    (see :meth:`volara.dbs.GraphPart.drop`), so another part of a graph whose
-    nodes are in the list is not dropped on its own first."""
+    """Drop every artifact, and nothing else.
+
+    A part that goes with another one in the list is not dropped on its own
+    first (see :meth:`volara.dbs.GraphPart.drop`): dropping the nodes of a
+    graph removes the graph, so no other part of that graph is dropped
+    separately, and dropping the edges removes the values of every edge
+    attribute, so no edge attribute of that graph is."""
     from .dbs import GraphPart
 
     artifacts = list(artifacts)
-    whole = {
-        artifact.db.key
-        for artifact in artifacts
-        if isinstance(artifact, GraphPart) and artifact.part == "nodes"
-    }
+
+    def graphs(part: str) -> set[tuple[str, ...]]:
+        return {
+            artifact.db.key
+            for artifact in artifacts
+            if isinstance(artifact, GraphPart) and artifact.part == part
+        }
+
+    whole, without_edges = graphs("nodes"), graphs("edges")
     for artifact in artifacts:
-        if (
-            isinstance(artifact, GraphPart)
-            and artifact.part != "nodes"
-            and artifact.db.key in whole
-        ):
-            continue
+        if isinstance(artifact, GraphPart) and artifact.part != "nodes":
+            if artifact.db.key in whole:
+                continue
+            if artifact.part == "edge_attr" and artifact.db.key in without_edges:
+                continue
         artifact.drop()

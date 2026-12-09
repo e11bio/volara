@@ -1,6 +1,3 @@
-import json
-import re
-import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,7 +11,7 @@ from pydantic import field_validator
 from upath import UPath
 
 from .artifacts import bytes_of
-from .paths import PydanticUPath, local_path, to_upath
+from .paths import PydanticUPath, local_path, rm, to_upath
 from .utils import StrictBaseModel
 
 AttrsDict = dict[str, Any]
@@ -134,6 +131,16 @@ class DB(StrictBaseModel, ABC):
         except RuntimeError:
             self.open("w")
 
+    def _stored(self) -> GraphProvider | None:
+        """
+        The database opened for writing (``"r+"``), or ``None`` when it was
+        never created. Never creates it.
+        """
+        try:
+            return self.open("r+")
+        except RuntimeError:
+            return None
+
     @abstractmethod
     def drop(self) -> None:
         """
@@ -141,13 +148,35 @@ class DB(StrictBaseModel, ABC):
         """
         pass
 
-    @abstractmethod
     def drop_edges(self) -> None:
         """
-        Drop all edges between nodes (supervoxels) leaving the nodes and metadata
-        in tact.
+        Drop all edges between nodes (supervoxels), and with them the values
+        of every edge attribute, leaving the nodes, their attributes and the
+        metadata intact. Nothing stored is a no-op.
         """
-        pass
+        stored = self._stored()
+        if stored is not None:
+            stored.drop_edges()
+
+    def drop_node_attr(self, name: str) -> None:
+        """
+        Drop one node attribute, leaving the nodes, the edges and every other
+        attribute: the graph then reads as if the attribute had never been
+        written. Nothing stored is a no-op. See :class:`GraphPart` for what
+        each kind of database keeps on disk.
+        """
+        stored = self._stored()
+        if stored is not None:
+            stored.drop_node_attr(name)
+
+    def drop_edge_attr(self, name: str) -> None:
+        """
+        Drop one edge attribute, leaving the nodes, the edges and every other
+        attribute. Nothing stored is a no-op.
+        """
+        stored = self._stored()
+        if stored is not None:
+            stored.drop_edge_attr(name)
 
     @property
     @abstractmethod
@@ -167,8 +196,8 @@ class DB(StrictBaseModel, ABC):
     @property
     def paths(self) -> list[UPath] | None:
         """
-        The files and directories the whole database is stored in, existing or
-        not, or ``None`` (the default) for a database that is not stored on a
+        The files and directories the whole database is stored in now, or
+        ``None`` (the default) for a database that is not stored on a
         filesystem.
         """
         return None
@@ -181,61 +210,66 @@ class DB(StrictBaseModel, ABC):
         """
         return bytes_of(self.paths)
 
-    def nodes(self, attrs: Sequence[str] | None = None) -> "GraphPart":
+    def nodes(self) -> "GraphPart":
         """
-        The nodes of this graph, together with the node attributes ``attrs``:
-        what a task that creates nodes writes. ``None`` names every node
-        attribute this descriptor declares (`graph_attrs`), which is what
-        creating a node stores: a value, or a missing one, for each.
+        The nodes of this graph: their ids and positions, and what it takes
+        to have nodes at all. No other attribute is part of it: each is a
+        part of its own (`node_attr`).
         """
-        if attrs is None:
-            attrs = list(self.graph_attrs[0])
-        return GraphPart(db=self, part="nodes", attrs=tuple(attrs))
+        return GraphPart(db=self, part="nodes")
 
-    def edges(self, attrs: Sequence[str] | None = None) -> "GraphPart":
+    def edges(self) -> "GraphPart":
         """
-        The edges of this graph, together with the edge attributes ``attrs``:
-        what a task that creates edges writes. ``None`` names every edge
-        attribute this descriptor declares (`graph_attrs`).
+        The edges of this graph: which node is joined to which. No edge
+        attribute is part of it: each is a part of its own (`edge_attr`).
         """
-        if attrs is None:
-            attrs = list(self.graph_attrs[1])
-        return GraphPart(db=self, part="edges", attrs=tuple(attrs))
+        return GraphPart(db=self, part="edges")
 
     def node_attr(self, name: str) -> "GraphPart":
         """
-        One node attribute of this graph: what a task writes that adds an
-        attribute to nodes another task created.
+        One node attribute of this graph. The position is not one: it is part
+        of `nodes`.
         """
-        return GraphPart(db=self, part="node_attr", attrs=(name,))
+        if name == "position":
+            raise ValueError(
+                "'position' is part of the nodes, not a node attribute of its own"
+            )
+        return GraphPart(db=self, part="node_attr", name=name)
 
     def edge_attr(self, name: str) -> "GraphPart":
         """
-        One edge attribute of this graph: what a task writes that adds an
-        attribute to edges another task created.
+        One edge attribute of this graph.
         """
-        return GraphPart(db=self, part="edge_attr", attrs=(name,))
+        return GraphPart(db=self, part="edge_attr", name=name)
 
-    def _part_paths(self, part: PartName, attrs: tuple[str, ...]) -> list[UPath] | None:
+    def node_parts(self, attrs: Sequence[str] | None = None) -> list["GraphPart"]:
         """
-        The paths of one part. ``None`` here: in an SQL database a part is a
-        table or a column and has no file of its own.
+        What a task that creates the nodes of this graph writes, as a list of
+        parts: `nodes`, then `node_attr` for each of ``attrs``. ``None`` names
+        every node attribute this descriptor declares (`graph_attrs`): a
+        graph stores a value, or a missing one, for each of them with every
+        node, whether the task writes the attribute or not.
+        """
+        if attrs is None:
+            attrs = [name for name in self.graph_attrs[0] if name != "position"]
+        return [self.nodes(), *(self.node_attr(name) for name in attrs)]
+
+    def edge_parts(self, attrs: Sequence[str] | None = None) -> list["GraphPart"]:
+        """
+        What a task that creates the edges of this graph writes, as a list of
+        parts: `edges`, then `edge_attr` for each of ``attrs``. ``None`` names
+        every edge attribute this descriptor declares (`graph_attrs`).
+        """
+        if attrs is None:
+            attrs = list(self.graph_attrs[1])
+        return [self.edges(), *(self.edge_attr(name) for name in attrs)]
+
+    def part_paths(self, part: PartName, name: str | None = None) -> list[UPath] | None:
+        """
+        The files one part is stored in now. ``None`` here: in an SQL database
+        a part is a table or a column and has no file of its own.
         """
         return None
-
-    def _drop_attr(self, part: PartName, name: str) -> None:
-        """
-        Remove one node or edge attribute, leaving the nodes, the edges and
-        every other attribute. In an SQL database that is clearing the
-        attribute's column(s) of the nodes or edges table.
-        funlib.persistence offers no call that does it, so this raises rather
-        than remove more or less than was asked.
-        """
-        raise NotImplementedError(
-            f"{type(self).__name__} cannot drop the {part.replace('_', ' ')} "
-            f"{name!r} alone: funlib.persistence has no call that removes one "
-            "attribute of a graph"
-        )
 
 
 class GraphPart(StrictBaseModel):
@@ -244,14 +278,22 @@ class GraphPart(StrictBaseModel):
     one edge attribute. Made by :meth:`DB.nodes`, :meth:`DB.edges`,
     :meth:`DB.node_attr` and :meth:`DB.edge_attr`.
 
-    Several tasks write into one graph: one creates the nodes, another adds
-    edges, a third may add a single attribute. Each names the part it writes
-    as an artifact (see :mod:`volara.artifacts`), so that dropping the task
-    removes that part alone and `bytes` measures that part alone.
+    Everything a graph stores belongs to exactly one part. ``nodes`` is the
+    ids and the positions; ``edges`` is which node is joined to which. Every
+    other attribute is a part of its own, by name, so "the nodes with their
+    size" are two parts. The parts are those of funlib.persistence (see "The
+    parts of a stored graph" in its documentation), which also says which
+    file belongs to which.
 
-    Parts of a :class:`CSR` graph are arrays on disk and have `paths` and
-    `bytes`. Parts of an SQL database are tables and columns: `paths` and
-    `bytes` are ``None``.
+    Several tasks write into one graph: one creates the nodes, another adds
+    edges, a third may add a single attribute. Each names the parts it writes
+    as artifacts (see :mod:`volara.artifacts`), so that dropping the task
+    removes those parts alone and `bytes` measures them alone. No two tasks
+    name the same part.
+
+    Parts of a :class:`CSR` graph are files and have `paths` and `bytes`.
+    Parts of an SQL database are tables and columns: `paths` and `bytes` are
+    ``None``.
     """
 
     db: DB
@@ -259,24 +301,23 @@ class GraphPart(StrictBaseModel):
     The graph this is a part of.
     """
     part: PartName
-    attrs: tuple[str, ...] = ()
+    name: str | None = None
     """
-    For ``"nodes"`` and ``"edges"``, the attributes written together with
-    them. For ``"node_attr"`` and ``"edge_attr"``, the one attribute.
+    The attribute, for ``"node_attr"`` and ``"edge_attr"``.
     """
 
     @property
     def key(self) -> tuple[str, ...]:
-        """The key of `db`, the part and its attributes."""
-        return (*self.db.key, self.part, *sorted(self.attrs))
+        """The key of `db`, the part and, for an attribute, its name."""
+        return (*self.db.key, self.part, *([] if self.name is None else [self.name]))
 
     @property
     def paths(self) -> list[UPath] | None:
         """
-        The files of this part, or ``None`` in a database where a part has no
-        file of its own. See :class:`CSR` for which files belong to which part.
+        The files of this part that exist now, or ``None`` in a database
+        where a part has no file of its own.
         """
-        return self.db._part_paths(self.part, self.attrs)
+        return self.db.part_paths(self.part, self.name)
 
     @property
     def bytes(self) -> int | None:
@@ -289,25 +330,37 @@ class GraphPart(StrictBaseModel):
 
     def drop(self) -> None:
         """
-        Remove this part and nothing else.
+        Remove this part and nothing that can be stored without it. Nothing
+        stored is a no-op.
 
-        - ``"edges"``: every edge and edge attribute; the nodes stay.
-        - ``"node_attr"``, ``"edge_attr"``: that attribute; nodes, edges and
-          the other attributes stay. Today this removes a node attribute that
-          is alone in a directory of ``extra_fields`` of a :class:`CSR` graph,
-          and raises ``NotImplementedError`` for an attribute stored anywhere
-          else, without removing anything: funlib.persistence has no call
-          that removes one attribute of a graph.
+        - ``"node_attr"``, ``"edge_attr"``: the values of that attribute. The
+          nodes, the edges and every other attribute stay, and the graph
+          reads as if the attribute had never been written. An attribute the
+          graph itself stores stays declared: an SQL column is set to NULL on
+          every row, and the array of a :class:`CSR` graph is written again
+          with every value missing and **keeps its size**, so its `bytes` do
+          not go to zero. A node attribute kept in a directory of
+          ``extra_fields`` is removed with its file and its declaration: its
+          `bytes` are ``0`` afterwards.
+        - ``"edges"``: every edge, and with the edges the values of every
+          edge attribute, whichever task wrote them: an edge attribute cannot
+          be stored without its edge. The nodes and the node attributes stay.
         - ``"nodes"``: the whole database, as :meth:`DB.drop`. Edges and
           attributes are stored against the nodes (by row in :class:`CSR`, by
-          id in SQL) and mean nothing without them.
+          id in SQL) and mean nothing without them. Node attributes kept in
+          ``extra_fields`` directories are outside the database and are left,
+          as :meth:`CSR.drop` leaves them.
         """
         if self.part == "nodes":
             self.db.drop()
         elif self.part == "edges":
             self.db.drop_edges()
+        elif self.part == "node_attr":
+            assert self.name is not None
+            self.db.drop_node_attr(self.name)
         else:
-            self.db._drop_attr(self.part, self.attrs[0])
+            assert self.name is not None
+            self.db.drop_edge_attr(self.name)
 
 
 class SQLite(DB):
@@ -345,18 +398,24 @@ class SQLite(DB):
     @property
     def paths(self) -> list[UPath]:
         """
-        The database file, the ``-wal`` and ``-shm`` files SQLite keeps beside
-        it, and the ``<name>-meta.json`` file of its metadata. `bytes` is
-        their total size; a part of the database has none (see
-        :class:`GraphPart`).
+        The files that hold the database now, as
+        :meth:`funlib.persistence.graphs.SQLiteGraphDataBase.paths` lists
+        them: the database file, the side files SQLite keeps beside it while
+        it uses them, and the file of the graph's metadata.
+        `bytes` is their total size; a part of the database has none (see
+        :class:`GraphPart`). Empty when nothing is stored.
         """
-        local = self.local
-        return [
-            to_upath(local),
-            to_upath(local.with_name(f"{local.name}-wal")),
-            to_upath(local.with_name(f"{local.name}-shm")),
-            to_upath(local.parent / f"{self.id}-meta.json"),
-        ]
+        if not self.local.exists():
+            return []
+        try:
+            stored = self.open("r")
+        except RuntimeError:
+            # a file that is not a graph database (yet): it is what is stored
+            return [to_upath(self.local)]
+        try:
+            return [to_upath(file) for file in stored.paths()]
+        finally:
+            stored.close()
 
     def open(self, mode="r") -> SQLiteGraphDataBase:
         node_attrs, edge_attrs = self.graph_attrs
@@ -373,19 +432,19 @@ class SQLite(DB):
         )
 
     def drop(self) -> None:
-        if self.local.exists():
-            self.local.unlink()
-        meta_path = self.local.parent / f"{self.id}-meta.json"
-        if meta_path.exists():
-            meta_path.unlink()
-
-    def drop_edges(self) -> None:
+        """Remove every file of the database (`paths`)."""
+        if not self.local.parent.exists():
+            return
         try:
-            db = self.open("r+")
-            db._drop_edges()
-            db._create_tables()
+            stored = self.open("r")
         except RuntimeError:
-            pass
+            # no graph database here; connecting may have left an empty file
+            paths = [self.local]
+        else:
+            paths = stored.paths()
+            stored.close()
+        for path in paths:
+            rm(path, recursive=False)
 
 
 class PostgreSQL(DB):
@@ -431,31 +490,25 @@ class PostgreSQL(DB):
             mode=mode,
         )
 
-    def drop(self) -> None:
+    def _stored(self) -> PgSQLGraphDatabase | None:
         try:
-            db = self.open("r+")
+            return self.open("r+")
         except RuntimeError as e:
             # A fresh database has no schema/metadata yet, so open('r+') (a read mode)
             # raises "metadata does not exist". There is nothing to drop, so this is a
-            # successful no-op -- drop() must NEVER bring a database into existence
+            # successful no-op -- a drop must NEVER bring a database into existence
             # (DB.init() is the only creator). Re-raise anything else so real failures
             # (e.g. a broken connection) aren't silently swallowed.
             if "metadata does not exist" in str(e):
-                return
+                return None
             raise
-        db._drop_tables()
-        db._create_tables()
 
-    def drop_edges(self) -> None:
-        try:
-            db = self.open("r+")
-        except RuntimeError as e:
-            # Fresh DB (no schema): nothing to drop, no-op. See drop() -- must not create.
-            if "metadata does not exist" in str(e):
-                return
-            raise
-        db._drop_edges()
-        db._create_tables()
+    def drop(self) -> None:
+        """Empty the database: every table is dropped and created again, which
+        opening it with mode ``"w"`` does. A database that was never created is
+        left alone."""
+        if self._stored() is not None:
+            self.open("w")
 
 
 class CSR(DB):
@@ -470,37 +523,37 @@ class CSR(DB):
     graph. Existing nodes and edges take new attribute values; rows are not
     updated one at a time.
 
-    **Parts and their files.** Nodes, edges and every attribute are separate
-    arrays in the ``arrays-*`` directory of `path`, so each part
-    (:class:`GraphPart`) has `paths` and `bytes`:
+    **Parts and their files.** A CSR graph is files, and every file belongs
+    to exactly one part (:class:`GraphPart`), so each part has `paths` and
+    `bytes`. funlib.persistence says which file belongs to which part
+    (:meth:`funlib.persistence.graphs.CSRGraphDataBase.part_paths`); volara
+    asks it and keeps no copy of the layout. In short: ``nodes`` holds the
+    ids, the positions and the graph's own metadata; ``edges`` holds the
+    adjacency; each attribute is one array of its own, in the graph or, for a
+    node attribute of `extra_fields`, in its directory.
 
-    - ``nodes(attrs)``: ``meta.json``, ``finalize.lock``, the arrays ``ids``,
-      ``cell_keys`` and ``cell_start``, and ``node_<a>`` for each of ``attrs``.
-    - ``edges(attrs)``: the arrays ``indptr`` and ``nbr``, and ``edge_<a>``
-      for each of ``attrs``.
-    - ``node_attr(a)``: the array ``node_<a>`` when the graph stores the
-      attribute. When a directory of `extra_fields` holds it: that whole
-      directory if the attribute is the only one in it, else the attribute's
-      array in it (the directory's own ``meta.json`` then belongs to no part).
-    - ``edge_attr(a)``: the array ``edge_<a>``.
-
-    The nodes with every node attribute and the edges with every edge
-    attribute are all the files of a graph once a task has finished writing.
-    The graph stores an array for every attribute it declares, written or
-    not, and an empty set of edge arrays before any edge is written. Writes
-    that are not merged yet (``segments/``, while a task runs) belong to no
-    part; `bytes` of the whole database counts them.
+    Once a task has finished writing, the parts are every file of the graph:
+    ``nodes()``, ``edges()``, ``node_attr(a)`` for every node attribute and
+    ``edge_attr(a)`` for every edge attribute sum to `bytes` of the whole
+    database, each file once. The graph stores an array for every attribute
+    it declares, written or not, and empty edge arrays before any edge is
+    written. Writes that are not merged yet (while a task runs, or after one
+    was killed) belong to no part: `pending_paths` lists them, and `bytes` of
+    the whole database counts those in the graph's directory.
 
     `paths` and `bytes` of the whole database are the directory `path`. The
     directories of `extra_fields` are not included, as `drop` leaves them
     alone: each attribute they hold is a ``node_attr`` part.
 
-    Dropping a ``node_attr`` part that is alone in its `extra_fields`
-    directory removes that directory and leaves the graph untouched. An
-    attribute the graph itself stores, or one that shares its directory with
-    others, cannot be removed alone yet: that means rewriting metadata that
-    funlib.persistence owns, and it has no call for it. Dropping such a part
-    raises ``NotImplementedError`` and removes nothing.
+    **Dropping one attribute** (``node_attr(a).drop()``,
+    ``edge_attr(a).drop()``) leaves the nodes, the edges and every other
+    attribute. An attribute the graph stores is blanked, not removed: its
+    array is written again with every value missing (NaN, or 0 for an integer
+    or a bool) and keeps its size, so its `bytes` stay what they were. That
+    rewrite is a rebuild of the graph's arrays, with the cost of the one that
+    ends a task. A node attribute in a directory of `extra_fields` is really
+    removed, array and declaration; the last attribute of a directory leaves
+    it empty. Its `bytes` are then ``0``.
     """
 
     db_type: Literal["csr"] = "csr"
@@ -560,10 +613,28 @@ class CSR(DB):
     def id(self) -> str:
         return self.local.stem
 
-    def _stored(self) -> dict | None:
-        """The metadata of the store on disk, or None if there is none."""
-        meta = self.local / "meta.json"
-        return json.loads(meta.read_text()) if meta.exists() else None
+    def _provider(
+        self, mode: str = "r", extra_fields: bool = False
+    ) -> CSRGraphDataBase | None:
+        """The store as it is on disk, with whatever attributes it holds, or
+        ``None`` when there is none. With ``extra_fields``, opened with the
+        directories of `extra_fields`: to read, those that hold an attribute."""
+        if not CSRGraphDataBase.is_database(self.local):
+            return None
+        extra = self.local_extra_fields if extra_fields else []
+        if mode == "r":
+            extra = [
+                folder
+                for folder in extra
+                if CSRGraphDataBase.stored_extra_fields(folder)
+            ]
+        return CSRGraphDataBase(self.local, mode=mode, extra_fields=extra or None)
+
+    def _stored(self) -> CSRGraphDataBase | None:
+        """The graph is read-only through a descriptor with `extra_fields`,
+        as through funlib.persistence's handle: dropping its edges or an
+        attribute it stores raises ``GraphIsReadOnly`` and removes nothing."""
+        return self._provider("r+", extra_fields=True)
 
     def open(self, mode="r") -> CSRGraphDataBase:
         """
@@ -575,19 +646,19 @@ class CSR(DB):
         node attribute the graph does not store names an extra attribute.
         """
         node_attrs, edge_attrs = self.graph_attrs
-        stored = self._stored() if mode != "w" else None
+        stored = self._provider() if mode != "w" else None
         if stored is not None:
             asked_nodes = self.node_attrs or {}
             asked_edges = self.edge_attrs or {}
             node_attrs = {
                 name: attr_type
                 for name, attr_type in node_attrs.items()
-                if name in asked_nodes or name in stored["node_attrs"]
+                if name in asked_nodes or name in stored.node_attrs
             }
             edge_attrs = {
                 name: attr_type
                 for name, attr_type in edge_attrs.items()
-                if name in asked_edges or name in stored["edge_attrs"]
+                if name in asked_edges or name in stored.edge_attrs
             }
         if mode == "w" and not self.local.parent.exists():
             self.local.parent.mkdir(parents=True)
@@ -610,79 +681,43 @@ class CSR(DB):
         """The directory `path`. Directories of `extra_fields` are not included."""
         return [to_upath(self.local)]
 
-    def _arrays(self, names: Sequence[str]) -> list[Path]:
-        """The files of the named arrays. funlib.persistence writes the
-        arrays of a graph as ``<path>/arrays-<x>/<name>.npy`` and has no call
-        that says so; this is the one place volara repeats that layout."""
-        return [
-            file
-            for folder in sorted(self.local.glob("arrays-*"))
-            for file in (folder / f"{name}.npy" for name in names)
-            if file.exists()
-        ]
+    def part_paths(self, part: PartName, name: str | None = None) -> list[UPath]:
+        """
+        The files of one part that exist now, as
+        :meth:`funlib.persistence.graphs.CSRGraphDataBase.part_paths` names
+        them. Empty when nothing is stored for it: no graph, an attribute the
+        graph does not hold, an attribute of `extra_fields` that was not
+        written.
+        """
+        stored = self._provider(extra_fields=True)
+        if stored is None or (part, name) not in stored.parts():
+            return []
+        return [to_upath(file) for file in stored.part_paths(part, name)]
 
-    def _extra_attr(self, name: str) -> list[tuple[Path, bool]]:
-        """Each directory of `extra_fields` that holds the node attribute
-        ``name``, and whether it is the only attribute there."""
-        return [
-            (folder, len(held) == 1)
-            for folder in self.local_extra_fields
-            if name in (held := CSRGraphDataBase.stored_extra_fields(folder))
-        ]
-
-    def _part_paths(self, part: PartName, attrs: tuple[str, ...]) -> list[UPath]:
-        if part == "nodes":
-            files = [
-                file
-                for file in (self.local / "meta.json", self.local / "finalize.lock")
-                if file.exists()
-            ]
-            files += self._arrays(
-                ["ids", "cell_keys", "cell_start", *(f"node_{a}" for a in attrs)]
-            )
-        elif part == "edges":
-            files = self._arrays(["indptr", "nbr", *(f"edge_{a}" for a in attrs)])
-        elif part == "edge_attr":
-            files = self._arrays([f"edge_{attrs[0]}"])
-        else:
-            (name,) = attrs
-            files = self._arrays([f"node_{name}"])
-            # the array of an extra attribute is node_<name>-<12 hex digits>.npy
-            array = re.compile(rf"node_{re.escape(name)}-[0-9a-f]{{12}}\.npy")
-            for folder, alone in self._extra_attr(name):
-                if alone:
-                    files.append(folder)
-                else:
-                    files += sorted(
-                        f for f in folder.iterdir() if array.fullmatch(f.name)
-                    )
-        return [to_upath(file) for file in files]
-
-    def _drop_attr(self, part: PartName, name: str) -> None:
-        """Remove one attribute where that is removing a directory of
-        `extra_fields`; nothing stored is a no-op; see the class for the rest."""
-        if part == "node_attr":
-            extra = self._extra_attr(name)
-            stored = self._stored()
-            in_graph = stored is not None and name in stored["node_attrs"]
-            if not in_graph and all(alone for _, alone in extra):
-                for folder, _ in extra:
-                    shutil.rmtree(folder)
-                return
-        else:
-            stored = self._stored()
-            if stored is None or name not in stored["edge_attrs"]:
-                return
-        super()._drop_attr(part, name)
+    @property
+    def pending_paths(self) -> list[UPath]:
+        """
+        The writes no task end has merged into the arrays yet, in the graph's
+        directory and in the directories of `extra_fields`
+        (:meth:`funlib.persistence.graphs.CSRGraphDataBase.pending_paths`).
+        They hold nodes or edges with several attributes together, so they
+        belong to no part. Empty once the task that wrote them has finished.
+        """
+        stored = self._provider(extra_fields=True)
+        if stored is None:
+            return []
+        return [to_upath(file) for file in stored.pending_paths()]
 
     def drop(self) -> None:
         """Remove the graph. Directories of `extra_fields` are left alone."""
-        if self.local.exists():
-            shutil.rmtree(self.local)
+        rm(to_upath(self.local))
 
-    def drop_edges(self) -> None:
-        try:
-            db = self.open("r+")
-        except RuntimeError:
-            return
-        db.drop_edges()
+    def drop_node_attr(self, name: str) -> None:
+        stored = self._stored()
+        if stored is not None and name in stored.node_attrs:
+            stored.drop_node_attr(name)
+
+    def drop_edge_attr(self, name: str) -> None:
+        stored = self._stored()
+        if stored is not None and name in stored.edge_attrs:
+            stored.drop_edge_attr(name)

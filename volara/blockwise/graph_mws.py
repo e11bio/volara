@@ -128,11 +128,12 @@ class GraphMWS(BlockwiseTask):
 
     @property
     def artifacts(self) -> list[Artifact]:
-        """``lut``, and the nodes of ``out_db`` when there is one: the
-        segments' nodes with their attributes, no edges."""
+        """``lut``, and when there is an ``out_db`` its nodes and, each a
+        part of its own, every node attribute it declares. No edges are
+        written: the edges of ``out_db`` are not this task's."""
         written: list[Artifact] = [self.lut]
         if self.out_db is not None:
-            written.append(self.out_db.nodes())
+            written += self.out_db.node_parts()
         return written
 
     def cluster_arrays(
@@ -390,7 +391,11 @@ class IterativeGraphMWS(BlockwiseTask):
 
     @property
     def artifacts(self) -> list[Artifact]:
-        return [self.lut, self.segments_db.nodes(), self.segments_db.edges()]
+        return [
+            self.lut,
+            *self.segments_db.node_parts(),
+            *self.segments_db.edge_parts(),
+        ]
 
     @contextmanager
     def process_block_func(self):
@@ -683,7 +688,11 @@ class GraphMWSExtractFragments(BlockwiseTask):
 
     @property
     def artifacts(self) -> list[Artifact]:
-        return [self.lut, self.segments_db.nodes(), self.segments_db.edges()]
+        return [
+            self.lut,
+            *self.segments_db.node_parts(),
+            *self.segments_db.edge_parts(),
+        ]
 
     @contextmanager
     def process_block_func(self):
@@ -884,7 +893,7 @@ class FragSegEdgeAgglom(BlockwiseTask):
 
     @property
     def artifacts(self) -> list[Artifact]:
-        return [self.segments_db.edges()]
+        return list(self.segments_db.edge_parts())
 
     @contextmanager
     def process_block_func(self):

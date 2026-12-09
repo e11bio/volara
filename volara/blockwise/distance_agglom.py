@@ -56,6 +56,33 @@ class DistanceAgglom(BlockwiseTask):
     block_size: PydanticCoordinate
     context: PydanticCoordinate
 
+    existing_edges: bool = False
+    """
+    Whether another task creates the edges of ``storage`` and this one adds its
+    distances and similarities to them. It decides what this task owns (:attr:`artifacts`), and so
+    what dropping it removes:
+
+    - ``False`` (the default): this task creates the edges. It owns the
+      ``edges`` part and every edge attribute ``storage`` declares, written here
+      or not, except ``other_edge_attrs``. Dropping it removes every edge.
+    - ``True``: it owns only the attributes it writes. Dropping it blanks
+      those and leaves every edge, the ones only this task added included:
+      they are part of the ``edges`` the other task owns, and go when that
+      task is dropped.
+
+    Set it on all but one of the tasks that write edges into one graph. A
+    task cannot find this out: the stored graph does not say which task
+    wrote an edge. It changes nothing about what the task computes or
+    writes, and does not invalidate what is stored.
+    """
+    other_edge_attrs: list[str] = []
+    """
+    Edge attributes of ``storage`` that another task writes and owns, e.g. the
+    attributes of a task with ``existing_edges``. The task that creates the
+    edges leaves them out of its :attr:`artifacts`, so that no attribute has
+    two owners. Not used when ``existing_edges`` is set.
+    """
+
     fit: Literal["shrink"] = "shrink"
     read_write_conflict: Literal[False] = False
 
@@ -80,7 +107,21 @@ class DistanceAgglom(BlockwiseTask):
 
     @property
     def artifacts(self) -> list[Artifact]:
-        return [self.storage.edges()]
+        """The edges of ``storage`` and, each a part of its own, every edge
+        attribute ``storage`` declares but ``other_edge_attrs``. With
+        ``existing_edges``, the attributes this task writes alone:
+        ``distance`` and ``<key>_similarity`` for each of ``distance_keys``."""
+        declared = self.storage.graph_attrs[1]
+        if self.existing_edges:
+            written = ["distance"] + [
+                f"{key}_similarity" for key in self.distance_keys or []
+            ]
+            return [self.storage.edge_attr(a) for a in written if a in declared]
+        return list(
+            self.storage.edge_parts(
+                [a for a in declared if a not in self.other_edge_attrs]
+            )
+        )
 
     def label_distances(self, labels, voxel_size, dist_threshold=0.0):
         # First 0 out all voxel where the laplace is 0 (not an edge voxel)

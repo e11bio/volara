@@ -46,7 +46,20 @@ def test_distance_agglom_drop(labels_2d, block_2d, tmp_path):
     g = db.open("r").read_graph()
     assert g.number_of_nodes() == 4
     assert g.number_of_edges() >= 1
-    assert task.artifacts == [db.edges()]
+    assert task.artifacts == [
+        db.edges(),
+        db.edge_attr("distance"),
+        db.edge_attr("embedding_similarity"),
+    ]
+    # on edges another task created, it owns what it writes: dropping it
+    # leaves the edges and the nodes
+    edges = g.number_of_edges()
+    added = task.model_copy(update={"existing_edges": True})
+    assert added.artifacts == task.artifacts[1:]
+    added.drop_artifacts()
+    g = db.open("r").read_graph()
+    assert g.number_of_nodes() == 4 and g.number_of_edges() == edges
+    assert {data["distance"] for _, _, data in g.edges(data=True)} == {None}
 
     task.drop_artifacts()
 

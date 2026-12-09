@@ -182,10 +182,12 @@ class EdgeSimilarity(BlockwiseTask):
 
     @property
     def artifacts(self) -> list[Artifact]:
-        """The nodes and the edges of ``out_db``: the task copies the nodes
-        of ``db`` there and writes the scored edges, so the whole of
-        ``out_db`` is its own."""
-        return [self.out_db.nodes(), self.out_db.edges()]
+        """Every part of ``out_db``: the task creates it, copies the nodes
+        of ``db`` there and writes the scored edges. That is its nodes, its
+        edges and, each a part of its own, every node and edge attribute
+        ``out_db`` declares: ``copy_node_attrs`` and ``scores``, and the ones
+        nothing writes (``filtered``, ``distance``)."""
+        return [*self.out_db.node_parts(), *self.out_db.edge_parts()]
 
     def init(self) -> None:
         self.out_db.init()
