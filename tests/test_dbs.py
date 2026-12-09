@@ -221,6 +221,17 @@ def test_postgresql_port_is_passed_to_provider(port, monkeypatch):
     assert PostgreSQL.model_validate_json(db.model_dump_json()).port == port
 
 
+def test_postgresql_has_no_size_on_a_filesystem():
+    """Needs no server: a PostgreSQL database and its parts have no paths, so
+    no bytes, and an attribute alone is not dropped."""
+    db = PostgreSQL(edge_attrs={"y_aff": "float"}, name="volara_pytest_no_server")
+    for artifact in (db, db.nodes(), db.edges(), db.edge_attr("y_aff")):
+        assert artifact.paths is None and artifact.bytes is None
+    assert db.nodes().key != db.edges().key != db.key
+    with pytest.raises(NotImplementedError, match="edge attr 'y_aff' alone"):
+        db.edge_attr("y_aff").drop()
+
+
 def test_a_sqlite_url_path_is_cast_to_a_local_file(tmp_path):
     """SQLite needs a real file, so a URL `path` maps to a local file under the
     remote root with a warning -- never the relative directory `memory:/...`."""
