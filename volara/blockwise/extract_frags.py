@@ -86,6 +86,24 @@ class ExtractFrags(BlockwiseTask):
     to [-0.2, -0.2, -0.8, -0.8]. This will bias you towards merging on short range affinities and splitting on
     long range affinities which has been shown to work well.
     """
+    weights: list[float] | None = None
+    """
+    One multiplier per offset, applied to that offset's affinities before its bias is
+    added: an edge enters the mutex watershed as ``weight * affinity + bias``, and
+    positive edges merge. `None` is a weight of 1 on every offset.
+
+    With a weight of 1, a bias of -0.9 still leaves every affinity above 0.9
+    positive, and a positive long range edge joins two voxels with nothing connecting
+    them in between. A fragment made that way is not in one piece, and the pieces
+    become fragments of their own (often single voxels) when a block's fragments are
+    relabelled by connected component. Setting a long range offset's weight to the
+    negative of its bias keeps the edge at or below zero for every affinity in
+    [0, 1], so the offset can only split.
+
+    Example:
+    For affs [(0, 1), (1, 0), (0, 4), (4, 0)] with bias [-0.2, -0.2, -0.9, -0.9], weights
+    [1, 1, 0.9, 0.9] make the long range offsets split-only.
+    """
     strides: list[PydanticCoordinate] | None = None
     """
     The strides to use for each affinity offset in the mutex watershed algorithm. If you have
@@ -210,6 +228,15 @@ class ExtractFrags(BlockwiseTask):
                 "`min_seed_distance` and `adaptive_seed_spacing` are two ways to set "
                 "the same thing - how far apart seeds go - so set one or the other. "
                 "Whichever is more restrictive at a voxel would simply win."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _weights_match_bias(self) -> "ExtractFrags":
+        if self.weights is not None and len(self.weights) != len(self.bias):
+            raise ValueError(
+                f"`weights` has {len(self.weights)} values and `bias` has "
+                f"{len(self.bias)}: both need one value per affinity offset."
             )
         return self
 
@@ -807,7 +834,11 @@ class ExtractFrags(BlockwiseTask):
         # rather than allocating `affs_data + shift` and copying that again via
         # `.astype(np.float64)` (which copies even when already float64).
         # `affs_data` itself must survive - filter_avg_fragments still reads it.
-        shift += affs_data
+        if self.weights is None:
+            shift += affs_data
+        else:
+            for channel, weight in enumerate(self.weights):
+                shift[channel] += weight * affs_data[channel]
 
         if seeds is not None and self.voronoi is not None:
             shift = self.cut_seams(
