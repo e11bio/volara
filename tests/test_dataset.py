@@ -316,8 +316,11 @@ def test_list_channels_keep_the_array_writeable(tmp_path):
 def test_drop_removes_a_local_store(zarr_store, as_str):
     """`store` is `Path | str`; a local path must be dropped whichever it arrives as."""
     store = str(zarr_store) if as_str else zarr_store
+    files = [f for f in zarr_store.rglob("*") if f.is_file()]
+    assert Raw(store=store).bytes == sum(f.stat().st_size for f in files) > 0
     Raw(store=store).drop()
     assert not zarr_store.exists()
+    assert Raw(store=store).bytes == 0
 
 
 @pytest.mark.parametrize("as_str", [False, True], ids=["Path", "str"])
@@ -359,8 +362,11 @@ def test_a_remote_store_is_prepared_written_read_and_dropped(memory_fs):
     arr = ds.array("r+")
     arr[:] = 7
     np.testing.assert_array_equal(ds.array("r")[:], np.full((4, 4), 7, dtype=np.uint8))
+    stored = memory_fs.find("/bucket/data.zarr/labels", detail=True)
+    assert ds.bytes == sum(f["size"] for f in stored.values()) > 0
     ds.drop()
     assert not memory_fs.exists("/bucket/data.zarr/labels/zarr.json")
+    assert ds.bytes == 0
     ds.drop()  # a missing remote store is a no-op
 
 

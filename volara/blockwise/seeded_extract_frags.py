@@ -10,7 +10,8 @@ from funlib.persistence import Array
 from pydantic import Field
 from scipy.ndimage import gaussian_filter
 
-from ..datasets import Affs, Dataset, Labels
+from ..artifacts import Artifact
+from ..datasets import Affs, Labels
 from ..dbs import CSR, PostgreSQL, SQLite
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
@@ -92,11 +93,8 @@ class SeededExtractFrags(BlockwiseTask):
         return self.context * self.voxel_size
 
     @property
-    def output_datasets(self) -> list[Dataset]:
+    def artifacts(self) -> list[Artifact]:
         return [self.segs_data]
-
-    def drop_artifacts(self):
-        self.segs_data.drop()
 
     def init(self):
         self.init_out_array()

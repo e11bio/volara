@@ -11,7 +11,9 @@ import numpy as np
 from funlib.geometry import Coordinate
 from funlib.persistence import Array, open_ds, prepare_ds
 from pydantic import AliasChoices, Field, model_validator
+from upath import UPath
 
+from .artifacts import bytes_of
 from .ops import (
     OmeNormalize,
     ReverseAxes,
@@ -197,6 +199,26 @@ class Dataset(StrictBaseModel, ABC):
     def drop(self) -> None:
         """Delete this dataset's store wherever it lives; a missing store is a no-op."""
         rm(self.store, recursive=True)
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        """Identifies this array among artifacts: its location."""
+        return ("array", str(self.store))
+
+    @property
+    def paths(self) -> list[UPath] | None:
+        """Where this array is stored: `store`."""
+        return [self.store]
+
+    @property
+    def bytes(self) -> int | None:
+        """
+        The bytes stored under `store` now, through its fsspec filesystem,
+        local or remote: the array's metadata and every chunk or shard written
+        so far. ``0`` when the store does not exist. The metadata of a zarr
+        group the array sits in is outside `store` and is not counted.
+        """
+        return bytes_of(self.paths)
 
     def prepare(
         self,
@@ -548,6 +570,12 @@ class CloudVolumeWrapper(Dataset):
             if self.data_name
             else str(self.store).rstrip("/").split("/")[-1]
         )
+
+    @property
+    def paths(self) -> None:
+        """``None``: the volume is served by cloud-volume, not listed through
+        an fsspec filesystem, so `bytes` is ``None`` too."""
+        return None
 
     @property
     def attrs(self):

@@ -4,7 +4,8 @@ from typing import Literal
 import numpy as np
 from funlib.geometry import Coordinate, Roi
 
-from ..datasets import Dataset, PydanticDataset
+from ..artifacts import Artifact
+from ..datasets import PydanticDataset
 from ..utils import PydanticCallable, PydanticCoordinate
 from .blockwise import BlockwiseTask
 
@@ -98,12 +99,15 @@ class LambdaTask(BlockwiseTask):
         return Coordinate((0,) * self.write_size.dims)
 
     @property
-    def output_datasets(self) -> list[Dataset]:
+    def artifacts(self) -> list[Artifact]:
         return [self.out_data]
 
     def drop_artifacts(self):
+        """Drops ``out_data`` only when this task created it (``init_out``):
+        an array that was there before the task is written to, so it is one
+        of :attr:`artifacts`, but it is not this task's to remove."""
         if self.init_out:
-            self.out_data.drop()
+            super().drop_artifacts()
 
     def init(self):
         if self.out_array_dtype is not None:

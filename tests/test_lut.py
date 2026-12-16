@@ -35,8 +35,10 @@ def test_lut_drop(tmp_path):
     lut = LUT(path=tmp_path / "drop_test.npz")
     lut.save(np.array([[1], [2]]))
     assert lut.file.exists()
+    assert lut.bytes == lut.file.stat().st_size > 0
     lut.drop()
     assert not lut.file.exists()
+    assert lut.bytes == 0
 
 
 def test_lut_path_extension(tmp_path):
@@ -113,8 +115,10 @@ def test_lut_remote_drop(memory_fs):
     lut = LUT(path="memory://bucket/lut.npz")
     lut.save(np.array([[1], [2]]))
     assert lut.exists()
+    assert lut.bytes == memory_fs.size("/bucket/lut.npz") > 0
     lut.drop()
     assert not lut.exists()
+    assert lut.bytes == 0
     # dropping a missing lut is a no-op
     lut.drop()
 

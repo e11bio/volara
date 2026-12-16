@@ -4,6 +4,7 @@ from typing import Literal
 import numpy as np
 from funlib.geometry import Coordinate, Roi
 
+from volara.artifacts import Artifact
 from volara.lut import LUT
 from volara.segment_utils import (
     filter_mapping_to_block,
@@ -12,7 +13,7 @@ from volara.segment_utils import (
     warmup_replace_values_sorted,
 )
 
-from ..datasets import Dataset, Labels
+from ..datasets import Labels
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
 
@@ -66,11 +67,8 @@ class Relabel(BlockwiseTask):
         return Coordinate((0,) * self.write_size.dims)
 
     @property
-    def output_datasets(self) -> list[Dataset]:
+    def artifacts(self) -> list[Artifact]:
         return [self.seg_data]
-
-    def drop_artifacts(self):
-        self.seg_data.drop()
 
     def init(self):
         self.init_out_array()

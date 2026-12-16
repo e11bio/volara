@@ -13,7 +13,8 @@ from funlib.math import inv_cantor_number
 from funlib.persistence.arrays import Array
 from pydantic import Field
 
-from ..datasets import Affs, Dataset, Labels
+from ..artifacts import Artifact
+from ..datasets import Affs, Labels
 from ..dbs import CSR, GraphProvider, PostgreSQL, SQLite
 from ..utils import PydanticCoordinate
 from .blockwise import BlockwiseTask
@@ -115,11 +116,18 @@ class AffAgglom(BlockwiseTask):
         return self.context * self.frags_data.array("r").voxel_size
 
     @property
-    def output_datasets(self) -> list[Dataset]:
-        return []
+    def artifacts(self) -> list[Artifact]:
+        """The edges of ``db`` and, each a part of its own, every edge
+        attribute ``db`` declares: the scores, and the ones this task does
+        not write (``distance``), which every edge stores as missing.
 
-    def drop_artifacts(self):
-        self.db.drop_edges()
+        One task is assumed to write the edges of a graph. Two edge-writing
+        tasks on one graph both report its edges, so their bytes overlap and
+        dropping either drops the edges of both: a known limit, to be lifted
+        later. ``Pipeline.artifacts`` lists each part once, so the total of
+        a pipeline stays exact even then.
+        """
+        return list(self.db.edge_parts())
 
     def agglomerate(self, affs: np.ndarray, frags: np.ndarray, rag: nx.Graph):
 

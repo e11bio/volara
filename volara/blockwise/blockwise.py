@@ -14,7 +14,8 @@ from funlib.geometry import Coordinate, Roi
 
 from volara.logging import get_log_basedir, set_log_basedir
 
-from ..datasets import ArraySchedulerName, MaskDataset, array_scheduler
+from ..artifacts import Artifact, drop_all
+from ..datasets import ArraySchedulerName, Dataset, MaskDataset, array_scheduler
 from ..utils import PydanticRoi, StrictBaseModel
 from ..workers import Worker
 
@@ -171,13 +172,53 @@ class BlockwiseTask(StrictBaseModel, ABC):
         """
         pass
 
-    @abstractmethod
+    @property
+    def artifacts(self) -> list[Artifact]:
+        """
+        Everything this task writes: whole arrays
+        (:class:`~volara.datasets.Dataset`), look up tables
+        (:class:`~volara.lut.LUT`) and, for a graph, the parts of it the task
+        writes (:class:`~volara.dbs.GraphPart`: the nodes, the edges, and
+        each attribute as a part of its own). No two tasks name the same
+        part; :mod:`volara.artifacts` says which task owns which.
+        A task that writes nothing has none, which is the default.
+
+        A task class written before this property, which declares
+        :attr:`output_datasets` and not ``artifacts``, reports those arrays
+        here, so it is not taken for a task that writes nothing. Anything
+        else it writes (a graph, a look up table) it shall declare by
+        overriding this property.
+
+        :meth:`drop_artifacts` removes exactly these, and the bytes the task
+        wrote are :func:`volara.artifacts.total_bytes` of them at any time
+        after it ran. ``bytes`` is ``None`` for an artifact whose size cannot
+        be measured (see :class:`~volara.artifacts.Artifact`), and the total
+        is then ``None`` too. Temporary files, worker logs and block tracking
+        are not artifacts.
+        """
+        if type(self).output_datasets is not BlockwiseTask.output_datasets:
+            return list(self.output_datasets)
+        return []
+
+    @property
+    def output_datasets(self) -> list[Dataset]:
+        """
+        The arrays among :attr:`artifacts`.
+        """
+        return [a for a in self.artifacts if isinstance(a, Dataset)]
+
     def drop_artifacts(self):
         """
         A helper function to reset anything produced by a task
-        to a clean state equivalent to not having run the task at all
+        to a clean state equivalent to not having run the task at all:
+        every one of :attr:`artifacts` is dropped, and nothing else.
+        Dropping a task that added attributes to a graph leaves its nodes,
+        its edges and the other attributes; dropping the task that created
+        the edges leaves the nodes and their attributes; dropping the task
+        that created the nodes removes the graph (see
+        :meth:`volara.dbs.GraphPart.drop`).
         """
-        pass
+        drop_all(self.artifacts)
 
     @property
     def block_write_roi(self) -> Roi:

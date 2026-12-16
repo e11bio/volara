@@ -8,8 +8,9 @@ from funlib.persistence import Array
 from scipy.ndimage import map_coordinates
 from skimage import registration
 
+from volara.artifacts import Artifact
 from volara.blockwise import BlockwiseTask
-from volara.datasets import Dataset, Labels, Raw
+from volara.datasets import Labels, Raw
 from volara.utils import PydanticCoordinate
 
 
@@ -49,11 +50,8 @@ class ComputeShift(BlockwiseTask):
         return self.context * self.voxel_size
 
     @property
-    def output_datasets(self) -> list[Dataset]:
+    def artifacts(self) -> list[Artifact]:
         return [self.shifts]
-
-    def drop_artifacts(self):
-        self.shifts.drop()
 
     def init(self):
         self.init_out_array()
@@ -196,13 +194,11 @@ class ApplyShift(BlockwiseTask):
         return self.block_size * self.voxel_size
 
     @property
-    def output_datasets(self) -> list[Dataset]:
-        return [self.shifts]
-
-    def drop_artifacts(self):
-        self.aligned.drop()
+    def artifacts(self) -> list[Artifact]:
+        written: list[Artifact] = [self.aligned]
         if self.interp_shifts is not None:
-            self.interp_shifts.drop()
+            written.append(self.interp_shifts)
+        return written
 
     def init(self):
         self.init_out_array()

@@ -7,6 +7,7 @@ from upath import UPath
 
 from volara.segment_utils import replace_values
 
+from .artifacts import bytes_of
 from .paths import PydanticUPath, rm, to_upath
 from .utils import StrictBaseModel
 
@@ -59,6 +60,21 @@ class LUT(StrictBaseModel):
 
     def exists(self) -> bool:
         return self.file.exists()
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        """Identifies this look up table among artifacts: its location."""
+        return ("lut", self.uri)
+
+    @property
+    def paths(self) -> list[UPath]:
+        """The one file this look up table is stored in."""
+        return [self.file]
+
+    @property
+    def bytes(self) -> int | None:
+        """The size of the file now, local or remote; ``0`` when it was not saved."""
+        return bytes_of(self.paths)
 
     def drop(self):
         rm(self.file, recursive=False)

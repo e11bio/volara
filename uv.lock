@@ -2020,7 +2020,7 @@ wheels = [
 
 [[package]]
 name = "funlib-persistence"
-version = "0.9.2"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dask" },
@@ -2037,9 +2037,9 @@ dependencies = [
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/cb/03e47f5f1aab23855de819a5f5ef26f2dac5eb725736da64ef465d2f1d7a/funlib_persistence-0.9.2.tar.gz", hash = "sha256:97614eba45fd18df95be2bb6dcf30d158222eacde5fe9ff09a1b1dbdb076e91c", size = 95730, upload-time = "2026-11-30T17:16:50.9Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/36/03/d57de5c2ee8242194d27482a8414b010150c279ff3b463e7665b8226826e/funlib_persistence-0.10.0.tar.gz", hash = "sha256:1ec1dbc81879e0cdc9583d628303f6bed88e0ff470e2bc210a98e76f40bcb4ba", size = 106182, upload-time = "2026-12-09T20:30:14.983Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/26/b6dd00dc015b052a4bedef0135d35f7943dd444287ecadfbbeae18544c0f/funlib_persistence-0.9.2-py3-none-any.whl", hash = "sha256:92c0b06f9ac7848f9cf3f1eb42fccb237c91d96de29f476bc529a39dd58a56cb", size = 63437, upload-time = "2026-11-30T17:16:50.028Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/1f/651d99f5ef9b13b04d1e6e9a645080593160e07c507c5a98506b603d2f8a/funlib_persistence-0.10.0-py3-none-any.whl", hash = "sha256:0b4d7aefe1d1d53882f25ae57bd15b99cd9e95e83d32b55368dbe2832c985006", size = 68987, upload-time = "2026-12-09T20:30:14.106Z" },
 ]
 
 [[package]]
@@ -6616,7 +6616,7 @@ requires-dist = [
     { name = "daisy", specifier = ">=2.0.3,<3" },
     { name = "funlib-geometry", specifier = ">=0.3" },
     { name = "funlib-math" },
-    { name = "funlib-persistence", specifier = ">=0.9.2" },
+    { name = "funlib-persistence", specifier = ">=0.10.0" },
     { name = "iohub", specifier = ">=0.3.0a5" },
     { name = "lazy-loader", specifier = ">=0.4" },
     { name = "llvmlite", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'", specifier = "!=0.44.*,<0.46" },

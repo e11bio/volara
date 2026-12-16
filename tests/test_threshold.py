@@ -19,6 +19,7 @@ def test_threshold_init_and_drop(zarr_2d, tmp_path):
     )
     task.init()
     assert mask_path.exists()
+    assert [a.paths for a in task.artifacts] == [[mask_path]]
     task.drop_artifacts()
     assert not mask_path.exists()
 

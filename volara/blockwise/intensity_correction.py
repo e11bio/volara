@@ -7,6 +7,7 @@ from funlib.persistence import Array
 from skimage.exposure import rescale_intensity
 from skimage.exposure._adapthist import _clahe
 
+from volara.artifacts import Artifact
 from volara.blockwise.blockwise import BlockwiseTask
 from volara.datasets import Dataset, Raw
 from volara.utils import PydanticCoordinate
@@ -55,8 +56,9 @@ class CLAHE(BlockwiseTask):
     def context_size(self) -> Coordinate:
         return self.voxel_size * self.context
 
-    def drop_artifacts(self):
-        self.out_arr.drop()
+    @property
+    def artifacts(self) -> list[Artifact]:
+        return [self.out_arr]
 
     def init(self):
         if self.out_arr is not None:

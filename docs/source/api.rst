@@ -17,6 +17,18 @@ Databases
 .. automodule:: volara.dbs
     :members:
 
+Artifacts
+=========
+
+.. automodule:: volara.artifacts
+    :members:
+
+Look up tables
+==============
+
+.. autopydantic_model:: volara.lut.LUT
+    :members:
+
 Datasets
 ========
 
