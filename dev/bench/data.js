@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796848881396,
+  "lastUpdate": 1797434670565,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -698,6 +698,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 48.744,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "William Patton",
+            "username": "pattonw",
+            "email": "wllmpttn24@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8e41b916834b0150eb96ef7535b82b5469656867",
+          "message": "ExtractFrags: a weight per affinity offset, so long range offsets can be split-only (#122)\n\n* ExtractFrags: a weight per affinity offset, so long range offsets can be split-only\n\nAn edge enters the mutex watershed as weight * affinity + bias. With a weight\nof 1, a bias of -0.9 leaves every affinity above 0.9 positive, and a positive\nlong range edge joins voxels with nothing connecting them in between. Those\nfragments are not in one piece, and the pieces become fragments of their own\nwhen a block is relabelled by connected component, after the debris filter.\nA weight equal to the negative of the bias keeps the offset at or below zero.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* ExtractFrags.weights: validate against the neighborhood; state when split-only holds\n\n- The validator compared `weights` with `bias`. A one-value bias is\n  broadcast over the offsets, so a one-value `weights` passed and the\n  affinities of every other offset were left out of the edges without an\n  error. `weights` now needs one value per offset of the neighborhood.\n- The docstring promised a split-only offset for a weight equal to the\n  negative of the bias. That holds only with `noise_eps` and `sigma`\n  unset: both are added unscaled. The docstring says so.\n- The control test and the split-only test are one parametrized test.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T15:13:31Z",
+          "url": "https://github.com/e11bio/volara/commit/8e41b916834b0150eb96ef7535b82b5469656867"
+        },
+        "date": 1797434668971,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 1474.702,
+            "range": "± 19.711",
+            "unit": "ms",
+            "extra": "interpreter startup 22.6 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 62.576,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
