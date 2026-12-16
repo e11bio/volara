@@ -162,20 +162,23 @@ class DB(StrictBaseModel, ABC):
         """
         Drop one node attribute, leaving the nodes, the edges and every other
         attribute: the graph then reads as if the attribute had never been
-        written. Nothing stored is a no-op. See :class:`GraphPart` for what
-        each kind of database keeps on disk.
+        written. Nothing stored is a no-op, and so is an attribute the stored
+        graph does not declare: it holds no value of it, in every kind of
+        database. See :class:`GraphPart` for what each kind of database keeps
+        on disk.
         """
         stored = self._stored()
-        if stored is not None:
+        if stored is not None and name in stored.node_attrs:
             stored.drop_node_attr(name)
 
     def drop_edge_attr(self, name: str) -> None:
         """
         Drop one edge attribute, leaving the nodes, the edges and every other
-        attribute. Nothing stored is a no-op.
+        attribute. Nothing stored is a no-op, and so is an attribute the
+        stored graph does not declare.
         """
         stored = self._stored()
-        if stored is not None:
+        if stored is not None and name in stored.edge_attrs:
             stored.drop_edge_attr(name)
 
     @property
@@ -407,13 +410,25 @@ class SQLite(DB):
         """
         if not self.local.exists():
             return []
+        return [to_upath(file) for file in self._files()]
+
+    def _files(self) -> list[Path]:
+        """
+        The files of the database as it is stored, whatever attributes this
+        descriptor configures: listing or removing them must not depend on
+        the descriptor agreeing with the store, so the database is opened
+        without attributes rather than through `open`. A file that is not a
+        graph database (yet) is itself what is stored.
+        """
         try:
-            stored = self.open("r")
+            stored = SQLiteGraphDataBase(
+                self.local, position_attribute="position", mode="r"
+            )
         except RuntimeError:
-            # a file that is not a graph database (yet): it is what is stored
-            return [to_upath(self.local)]
+            # no graph database here; connecting may have left an empty file
+            return [self.local]
         try:
-            return [to_upath(file) for file in stored.paths()]
+            return stored.paths()
         finally:
             stored.close()
 
@@ -435,15 +450,7 @@ class SQLite(DB):
         """Remove every file of the database (`paths`)."""
         if not self.local.parent.exists():
             return
-        try:
-            stored = self.open("r")
-        except RuntimeError:
-            # no graph database here; connecting may have left an empty file
-            paths = [self.local]
-        else:
-            paths = stored.paths()
-            stored.close()
-        for path in paths:
+        for path in self._files():
             rm(path, recursive=False)
 
 
@@ -711,13 +718,3 @@ class CSR(DB):
     def drop(self) -> None:
         """Remove the graph. Directories of `extra_fields` are left alone."""
         rm(to_upath(self.local))
-
-    def drop_node_attr(self, name: str) -> None:
-        stored = self._stored()
-        if stored is not None and name in stored.node_attrs:
-            stored.drop_node_attr(name)
-
-    def drop_edge_attr(self, name: str) -> None:
-        stored = self._stored()
-        if stored is not None and name in stored.edge_attrs:
-            stored.drop_edge_attr(name)

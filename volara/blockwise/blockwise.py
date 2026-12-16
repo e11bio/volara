@@ -183,12 +183,21 @@ class BlockwiseTask(StrictBaseModel, ABC):
         part; :mod:`volara.artifacts` says which task owns which.
         A task that writes nothing has none, which is the default.
 
+        A task class written before this property, which declares
+        :attr:`output_datasets` and not ``artifacts``, reports those arrays
+        here, so it is not taken for a task that writes nothing. Anything
+        else it writes (a graph, a look up table) it shall declare by
+        overriding this property.
+
         :meth:`drop_artifacts` removes exactly these, and the bytes the task
-        wrote are ``sum(a.bytes for a in task.artifacts)`` at any time after
-        it ran (``bytes`` is ``None`` where a size is not available, see
-        :class:`~volara.artifacts.Artifact`). Temporary files, worker logs and
-        block tracking are not artifacts.
+        wrote are :func:`volara.artifacts.total_bytes` of them at any time
+        after it ran. ``bytes`` is ``None`` for an artifact whose size cannot
+        be measured (see :class:`~volara.artifacts.Artifact`), and the total
+        is then ``None`` too. Temporary files, worker logs and block tracking
+        are not artifacts.
         """
+        if type(self).output_datasets is not BlockwiseTask.output_datasets:
+            return list(self.output_datasets)
         return []
 
     @property

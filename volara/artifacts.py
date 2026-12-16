@@ -9,8 +9,17 @@ it writes rather than the graph.
 
 :attr:`BlockwiseTask.artifacts <volara.blockwise.BlockwiseTask.artifacts>` is
 the list of what a task writes. Its ``drop`` removes exactly those, and the
-bytes it wrote are the sum of ``bytes`` over them, measured at any time after
-it ran: nothing is recorded between tasks.
+bytes it wrote are the sum of ``bytes`` over them (:func:`total_bytes`),
+measured at any time after it ran: nothing is recorded between tasks.
+
+**An artifact that cannot be measured has** ``bytes`` **of** ``None``, never
+an estimate and never ``0``: a PostgreSQL database, an array served by
+cloud-volume, and a part of an SQL graph, which is a table or a column and not
+a file. ``sum(a.bytes for a in task.artifacts)`` therefore raises
+``TypeError`` for a task that writes into an SQL graph; :func:`total_bytes`
+returns ``None`` for it. For an SQLite graph the one size there is belongs to
+the whole database, ``part.db.bytes``, shared by every task that writes into
+it.
 
 **Who owns which part of a graph.** Everything a graph stores belongs to
 exactly one part, and every part to one task, so the bytes of the tasks of a
@@ -88,6 +97,20 @@ def bytes_of(paths: Iterable[UPath] | None) -> int | None:
     if paths is None:
         return None
     return sum(stored_bytes(path) for path in paths)
+
+
+def total_bytes(artifacts: Iterable[Artifact]) -> int | None:
+    """The bytes stored by ``artifacts`` now: the sum of their
+    :attr:`~Artifact.bytes`. ``None`` when any of them cannot be measured
+    (its ``bytes`` is ``None``): a sum over the others would pass for the
+    total and is not given in its place."""
+    total = 0
+    for artifact in artifacts:
+        size = artifact.bytes
+        if size is None:
+            return None
+        total += size
+    return total
 
 
 def unique(artifacts: Iterable[Artifact]) -> list[Artifact]:

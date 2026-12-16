@@ -1,5 +1,6 @@
 import pytest
 
+from volara.artifacts import total_bytes
 from volara.dbs import DB, PostgreSQL, SQLite
 
 
@@ -88,11 +89,15 @@ def test_dbs(db_type: str, tmp_path):
     # a part is a table or a column here: it has no file and no size of its own
     for part in (db.nodes(), db.edges(), db.node_attr("color"), db.edge_attr("y_aff")):
         assert part.paths is None and part.bytes is None
+    # ...so the bytes of a task that writes parts of it cannot be measured:
+    # None, not a sum over whatever else the task wrote
+    assert total_bytes(db.node_parts()) is None
+    assert total_bytes([]) == 0
     if isinstance(db, SQLite):
         # the whole database is every file it keeps: the database and its metadata
         files = [f for f in tmp_path.iterdir() if f.is_file()]
         assert sorted(db.paths) == sorted(files) and len(files) == 2
-        assert db.bytes == sum(f.stat().st_size for f in files)
+        assert db.bytes == total_bytes([db]) == sum(f.stat().st_size for f in files)
     else:
         assert db.paths is None and db.bytes is None
 
@@ -107,6 +112,11 @@ def test_dbs(db_type: str, tmp_path):
     # SQLite keeps a vector as one column per element, PostgreSQL as one array
     assert g3.nodes[0]["color"] in (None, (None, None, None))
     assert g3.nodes[1]["position"] == (1, 1)
+
+    # an attribute the graph does not declare holds nothing: no error, as on CSR
+    db.edge_attr("never_written").drop()
+    db.node_attr("never_written").drop()
+    assert db.open("r").read_graph().number_of_nodes() == 2
 
     # the edges part drops the edges and keeps the nodes
     db.edges().drop()
@@ -173,6 +183,26 @@ def test_drop_does_not_create(db_type: str, tmp_path):
     # ...and must not have created it.
     with pytest.raises(RuntimeError):
         db.open("r")
+
+
+def test_sqlite_is_measured_and_dropped_whatever_attributes_the_descriptor_has(
+    tmp_path,
+):
+    """A configuration that changed after the database was written must still
+    be able to measure it and to drop it: the descriptor's attributes are not
+    compared with the stored ones for either."""
+    path = tmp_path / "graph.sqlite"
+    SQLite(path=path, edge_attrs={"y_aff": "float"}, ndim=2).open("w").close()
+    files = sorted(f for f in tmp_path.iterdir() if f.is_file())
+    assert len(files) == 2
+
+    changed = SQLite(path=path, edge_attrs={"y_aff": "float", "x_aff": "float"}, ndim=2)
+    with pytest.raises(AssertionError):
+        changed.open("r")  # reading does compare them
+    assert sorted(changed.paths) == files
+    assert changed.bytes == sum(f.stat().st_size for f in files)
+    changed.nodes().drop()
+    assert list(tmp_path.iterdir()) == [] and changed.bytes == 0
 
 
 def test_drop_reraises_real_failures(monkeypatch):
@@ -387,7 +417,7 @@ def test_the_bytes_of_two_tasks_on_one_csr_graph_sum_to_its_directory(bulk):
     # every file of the graph belongs to one part of one task; none is pending
     assert _graph_files(*pipeline.artifacts) == files() and db.pending_paths == []
     assert sum(sizes) == frags + _file_bytes(db.local) == frags + db.bytes
-    assert _bytes(*pipeline.artifacts) == sum(sizes)
+    assert total_bytes(pipeline.artifacts) == sum(sizes)
 
     # a rerun over what is there: every block again, the same output
     for task in (extract, agglom):

@@ -113,6 +113,24 @@ def test_a_task_declares_no_artifacts_unless_it_says_so(tmp_path):
     task.drop_artifacts()  # nothing declared: nothing dropped
 
 
+def test_a_task_that_declares_only_output_datasets_reports_them(tmp_path):
+    """A task class written before ``artifacts`` existed declares its arrays
+    in ``output_datasets`` and removes them in ``drop_artifacts``. It reports
+    those arrays as its artifacts, alone and in a pipeline, and keeps its own
+    drop."""
+    out = MaskDataset(store=tmp_path / "out.zarr/mask")
+
+    class Legacy(DummyTask):
+        @property
+        def output_datasets(self):
+            return [out]
+
+    task = Legacy()
+    assert task.artifacts == task.output_datasets == [out]
+    assert (task + DummyTask(label="next")).artifacts == [out]
+    task.drop_artifacts()  # DummyTask's own: a no-op
+
+
 DROP_ARTIFACTS_CALLS: list[str] = []
 
 

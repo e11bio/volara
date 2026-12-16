@@ -126,8 +126,9 @@ class Pipeline:
         """
         What the tasks of the pipeline write: the
         :attr:`~BlockwiseTask.artifacts` of every task in running order, each
-        location and part once. The sum of their ``bytes`` is what the
-        pipeline has stored.
+        location and part once. :func:`volara.artifacts.total_bytes` of them
+        is what the pipeline has stored, or ``None`` when one of them cannot
+        be measured.
         """
         return unique(
             artifact
