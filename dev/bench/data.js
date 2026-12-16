@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797434706008,
+  "lastUpdate": 1797436550214,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -768,6 +768,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 63.469,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "William Patton",
+            "username": "pattonw",
+            "email": "wllmpttn24@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "727ecda74e62d3ed2ebee5010695d6a184541241",
+          "message": "Bump version to 2.4.0 (#123)\n\n2.4.0 adds task artifacts with stored bytes (#118), BlockwiseTask.uses_gpu\n(#120) and ExtractFrags.weights (#122). The package version is read from\n`volara.__version__`; no other file states it and uv.lock does not record it.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T15:48:05Z",
+          "url": "https://github.com/e11bio/volara/commit/727ecda74e62d3ed2ebee5010695d6a184541241"
+        },
+        "date": 1797436534353,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 1461.848,
+            "range": "± 8.418",
+            "unit": "ms",
+            "extra": "interpreter startup 22.6 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 62.882,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
