@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797434670565,
+  "lastUpdate": 1797434706008,
   "repoUrl": "https://github.com/e11bio/volara",
   "entries": {
     "volara": [
@@ -733,6 +733,41 @@ window.BENCHMARK_DATA = {
           {
             "name": "pytest wall time",
             "value": 62.576,
+            "unit": "s",
+            "extra": "`uv run pytest --cov-report=xml` in the tests job"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "William Patton",
+            "username": "pattonw",
+            "email": "wllmpttn24@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f0566d3361112a2bea08526e61b80bf86bea18bf",
+          "message": "Tasks declare the artifacts they write; every artifact reports its stored bytes (#118)\n\n* Tasks declare the artifacts they write; descriptors report stored bytes\n\nA graph descriptor can name a part of itself (nodes, edges, one node\nattribute, one edge attribute). Every BlockwiseTask reports its artifacts:\nwhole arrays, look up tables and, for graphs, the parts it writes.\ndrop_artifacts is derived from that list, and every artifact reports the\nbytes stored under its paths now, through the fsspec filesystem of each\npath. A part of an SQL database has no file of its own and reports None.\n\nPart of #116.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Test the PostgreSQL descriptor's paths and bytes without a server\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* TEMPORARY, REMOVE BEFORE MERGE: pin funlib.persistence to unreleased PR #62\n\nvolara now needs the graph-parts calls of funlib.persistence\n(funkelab/funlib.persistence#62: drop_edges, drop_node_attr, drop_edge_attr,\npart_paths, pending_paths, SQLiteGraphDataBase.paths). They are merged there\nand in no release yet, so [tool.uv.sources] pins the commit and uv.lock\nfollows it.\n\nBefore this branch can merge: remove the [tool.uv.sources] table, set the\nfunlib.persistence floor in [project.dependencies] to the release that\ncontains #62, and run uv lock.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Graph parts have one owner each, on funlib.persistence's parts API\n\nEvery file of a stored graph belongs to exactly one part: `nodes` is the\nids and positions, `edges` the adjacency, and every other node or edge\nattribute is a part of its own, by name. `db.nodes()` and `db.edges()` no\nlonger take attributes; `db.node_parts()` and `db.edge_parts()` return the\nlist of parts a task that creates nodes or edges writes.\n\nvolara's copy of the CSR layout is gone (`CSR._arrays`, `CSR._part_paths`,\nreading `meta.json`, the name of the SQLite metadata file). Paths come from\n`CSRGraphDataBase.part_paths()`, `pending_paths()` and\n`SQLiteGraphDataBase.paths()`; drops call the public `drop_edges()`,\n`drop_node_attr()` and `drop_edge_attr()`, and PostgreSQL is emptied by\nopening it with mode \"w\". No private funlib.persistence graph name is used.\n\nDropping one attribute is now implemented on every backend, so the\n`NotImplementedError` and the `rmtree` of an extra directory are removed.\n\nEach task reports exactly the parts it writes, so no part has two owners\nand per-task bytes sum to what is stored. The task that creates the nodes\nowns every declared node attribute, the task that creates the edges every\ndeclared edge attribute, written or not. `AffAgglom` and `DistanceAgglom`\ngain `existing_edges` (own only the attributes written; dropping the task\nleaves the edges) and `other_edge_attrs` (attributes another task owns),\nfor two tasks that write edges into one graph. Neither changes what a task\ncomputes or invalidates stored output.\n\nBehaviour changes against 2.3.0: `PostgreSQL.drop()` leaves an empty\ndatabase with its metadata, where it left tables without metadata;\n`SQLite.drop()` also removes the side files SQLite keeps beside the\ndatabase.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Remove the temporary funlib.persistence pin; floor is 0.10.0\n\nfunlib.persistence 0.10.0 is released and contains the graph-parts calls\nthis branch uses. The [tool.uv.sources] git pin is removed, the floor is\nfunlib.persistence>=0.10.0, and uv.lock takes 0.10.0 from PyPI. Nothing\nelse moved in the lock.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* One edge-writing task per graph: remove existing_edges and other_edge_attrs\n\nThe maintainer's decision: an edge task owns the edges it creates and every\nedge attribute the graph declares, and dropping it drops the edges, as in\n2.3.0. `AffAgglom` and `DistanceAgglom` lose the two fields that let a\nsecond edge-writing task own only its attributes.\n\nTwo edge-writing tasks on one graph both report its edges, so their bytes\noverlap and dropping either drops the edges of both. That is a known limit,\nstated in the docs of `artifacts`; nothing validates or warns about it.\n`Pipeline.artifacts` lists each part once, so a pipeline's total stays\nexact, which the end-to-end test asserts.\n\nThe part API stays (`node_attr`, `edge_attr`, attribute drops on every\nbackend, `node_parts`, `edge_parts`), tested at the descriptor level.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Artifacts: review fixes for SQLite drop, legacy tasks, totals and undeclared attributes\n\n- SQLite.paths, bytes and drop list the files of the database as it is\n  stored, without passing the descriptor's attributes. A descriptor whose\n  attributes differ from the stored ones could not measure or drop the\n  database: opening it raised AssertionError and nothing was removed.\n- BlockwiseTask.artifacts defaults to output_datasets for a task class\n  that overrides output_datasets and not artifacts, so a task written\n  before artifacts existed (Predict in volara-ml, for one) is not\n  reported as writing nothing.\n- volara.artifacts.total_bytes sums the bytes of artifacts and returns\n  None when one of them cannot be measured. The documented\n  sum(a.bytes ...) raised TypeError for a task writing into an SQL graph;\n  the docstrings now name total_bytes and state that an unmeasurable\n  artifact has bytes of None.\n- Dropping an attribute the stored graph does not declare is a no-op on\n  every backend. It raised ValueError on SQL and was a no-op on CSR; the\n  Artifact protocol says nothing stored is a no-op.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T15:12:40Z",
+          "url": "https://github.com/e11bio/volara/commit/f0566d3361112a2bea08526e61b80bf86bea18bf"
+        },
+        "date": 1797434703423,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "import volara.blockwise, volara.datasets (cold)",
+            "value": 1476.726,
+            "range": "± 11.998",
+            "unit": "ms",
+            "extra": "interpreter startup 23.0 ms subtracted; n=10"
+          },
+          {
+            "name": "pytest wall time",
+            "value": 63.469,
             "unit": "s",
             "extra": "`uv run pytest --cov-report=xml` in the tests job"
           }
