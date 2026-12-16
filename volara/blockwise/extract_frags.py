@@ -97,12 +97,20 @@ class ExtractFrags(BlockwiseTask):
     them in between. A fragment made that way is not in one piece, and the pieces
     become fragments of their own (often single voxels) when a block's fragments are
     relabelled by connected component. Setting a long range offset's weight to the
-    negative of its bias keeps the edge at or below zero for every affinity in
-    [0, 1], so the offset can only split.
+    negative of its bias keeps ``weight * affinity + bias`` at or below zero for
+    every affinity in [0, 1], so the offset can only split.
+
+    That holds with ``noise_eps=None`` and ``sigma=None`` only. The noise and the
+    smoothing term (smoothed minus local affinity) are added to the edge unscaled
+    by the weight, so with either set an edge of that offset can still be positive:
+    an affinity of exactly 1 (a saturated ``uint8`` value) with noise is positive
+    about half the time. To keep the offset split-only with them, choose the weight
+    below the negative of the bias by more than they can add.
 
     Example:
     For affs [(0, 1), (1, 0), (0, 4), (4, 0)] with bias [-0.2, -0.2, -0.9, -0.9], weights
-    [1, 1, 0.9, 0.9] make the long range offsets split-only.
+    [1, 1, 0.9, 0.9] make the long range offsets split-only when ``noise_eps`` and
+    ``sigma`` are `None`.
     """
     strides: list[PydanticCoordinate] | None = None
     """
@@ -232,11 +240,12 @@ class ExtractFrags(BlockwiseTask):
         return self
 
     @model_validator(mode="after")
-    def _weights_match_bias(self) -> "ExtractFrags":
-        if self.weights is not None and len(self.weights) != len(self.bias):
+    def _weights_match_neighborhood(self) -> "ExtractFrags":
+        n = len(self.neighborhood)
+        if self.weights is not None and len(self.weights) != n:
             raise ValueError(
-                f"`weights` has {len(self.weights)} values and `bias` has "
-                f"{len(self.bias)}: both need one value per affinity offset."
+                f"`weights` has {len(self.weights)} values for the {n}-offset "
+                "neighborhood: it needs one value per affinity offset."
             )
         return self
 

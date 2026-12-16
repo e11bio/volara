@@ -478,31 +478,19 @@ def long_range_pair(tmp_path):
     return affs_path, affs
 
 
-def test_weights_default_leaves_a_long_range_edge_able_to_merge(tmp_path):
+@pytest.mark.parametrize("weights, joined", [(None, True), ([1.0, 1.0, 0.9], False)])
+def test_weights_make_a_long_range_offset_split_only(weights, joined, tmp_path):
     """With a bias of -0.9 alone, an affinity above 0.9 stays positive and joins
-    two objects that touch nowhere."""
+    two objects that touch nowhere. A weight equal to the negative of the bias
+    keeps the edge at or below zero for every affinity, so they stay apart."""
     affs_path, affs = long_range_pair(tmp_path)
-    task = make_task(affs_path, tmp_path, bias=[-0.5, -0.5, -0.9])
-
-    fragments = task.compute_fragments(affs.copy(), rng=np.random.default_rng(0))
-
-    assert fragments[1, 2] != 0
-    assert fragments[1, 2] == fragments[1, 6]
-
-
-def test_weights_make_a_long_range_offset_split_only(tmp_path):
-    """A weight equal to the negative of the bias keeps the edge at or below
-    zero for every affinity, so the two objects stay apart."""
-    affs_path, affs = long_range_pair(tmp_path)
-    task = make_task(
-        affs_path, tmp_path, bias=[-0.5, -0.5, -0.9], weights=[1.0, 1.0, 0.9]
-    )
+    task = make_task(affs_path, tmp_path, bias=[-0.5, -0.5, -0.9], weights=weights)
 
     fragments = task.compute_fragments(affs.copy(), rng=np.random.default_rng(0))
 
     assert fragments[1, 1] == fragments[1, 2] != 0
     assert fragments[1, 6] == fragments[1, 7] != 0
-    assert fragments[1, 2] != fragments[1, 6]
+    assert (fragments[1, 2] == fragments[1, 6]) == joined
 
 
 def test_weights_of_one_match_no_weights(affs_2d, tmp_path):
@@ -516,10 +504,19 @@ def test_weights_of_one_match_no_weights(affs_2d, tmp_path):
     )
 
 
-def test_weights_need_one_value_per_offset(affs_2d, tmp_path):
+@pytest.mark.parametrize(
+    "bias, weights",
+    [
+        ([-0.5, -0.5], [1.0, 1.0, 0.9]),
+        # as long as a one-value bias, which is broadcast over the offsets: the
+        # weights are not, and the second offset's affinities would be left out
+        ([-0.5], [1.0]),
+    ],
+)
+def test_weights_need_one_value_per_offset(bias, weights, affs_2d, tmp_path):
     affs_path, _ = affs_2d
     with pytest.raises(ValueError, match="one value per affinity offset"):
-        make_task(affs_path, tmp_path, weights=[1.0, 1.0, 0.9])
+        make_task(affs_path, tmp_path, bias=bias, weights=weights)
 
 
 def test_compute_fragments_does_not_mutate_affs(affs_2d, tmp_path):
