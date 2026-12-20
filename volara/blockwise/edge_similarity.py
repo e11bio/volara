@@ -203,6 +203,12 @@ class EdgeSimilarity(BlockwiseTask):
         written in bulk counts the writes of the handle that entered the
         context, so a worker passes the ``provider`` its blocks write with."""
         if self._bulk:
+            if (
+                not worker
+                and isinstance(self.out_db, CSR)
+                and self.out_db.defer_finalize
+            ):
+                return nullcontext()
             if provider is None or not self.out_db.bulk_only:
                 provider = self.out_db.open("r+")
             return provider.bulk_write_mode(

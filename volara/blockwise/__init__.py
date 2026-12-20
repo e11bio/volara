@@ -11,6 +11,7 @@ from .distance_agglom import (
 )
 from .edge_similarity import EdgeSimilarity as EdgeSimilarity
 from .extract_frags import ExtractFrags as ExtractFrags
+from .finalize_graph import FinalizeGraph as FinalizeGraph
 from .graph_mws import GraphMWS as GraphMWS
 from .intensity_correction import CLAHE as CLAHE
 from .lambda_task import LambdaTask as LambdaTask
@@ -76,6 +77,7 @@ __all__ = [
     "DistanceAgglom",
     "EdgeSimilarity",
     "ExtractFrags",
+    "FinalizeGraph",
     "GraphMWS",
     "Relabel",
     "SeededExtractFrags",

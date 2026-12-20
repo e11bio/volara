@@ -596,6 +596,15 @@ class CSR(DB):
 
     bulk_only: ClassVar[bool] = True
 
+    defer_finalize: bool = False
+    """
+    When ``True``, blockwise tasks that write to this database leave their
+    unmerged segments on disk instead of calling ``finalize()`` when the
+    driver-side task context exits. Run :class:`~volara.blockwise.FinalizeGraph`
+    afterward to merge all pending segments (optionally bounded by a
+    ``memory_budget`` in a worker process).
+    """
+
     @field_validator("extra_fields", mode="before")
     @classmethod
     def _one_directory_or_several(cls, value: Any) -> Any:
