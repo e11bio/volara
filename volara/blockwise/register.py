@@ -235,7 +235,7 @@ class ApplyShift(BlockwiseTask):
                 offset=self.write_roi.offset,
                 voxel_size=self.voxel_size,
                 units=in_array.units,
-                types=in_array.types,
+                types=[in_array.types[0], "axis", *in_array.types[1:]],
                 axis_names=[in_array.axis_names[0], "axis", *in_array.axis_names[1:]],
                 dtype=np.float32,
             )

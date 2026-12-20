@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import daisy
 import numpy as np
 from funlib.geometry import Coordinate, Roi
+from funlib.persistence.arrays.array import stored_chunks
 
 from volara.logging import get_log_basedir, set_log_basedir
 
@@ -207,6 +208,78 @@ class BlockwiseTask(StrictBaseModel, ABC):
         """
         return [a for a in self.artifacts if isinstance(a, Dataset)]
 
+    def check_output_block_grids(self) -> None:
+        """Verify every block covers whole stored units (shards when sharded, else chunks)
+        of each output array and starts on that array's unit grid.
+
+        ``daisy`` anchors the block grid at ``write_roi.offset``, so a block that is a
+        multiple of the stored unit size can still straddle units if
+        ``write_roi.offset - array.roi.offset`` is not a multiple of the unit. Writing
+        a partial chunk or shard triggers a read-modify-write, so concurrent writers
+        silently overwrite one another. Checked fail-closed on the driver after
+        :meth:`init` and before any worker starts, regardless of ``num_workers``.
+        """
+        dims = self.write_roi.dims
+        for ds in self.output_datasets:
+            try:
+                arr = ds.array("r")
+            except FileNotFoundError:
+                continue
+            unit = stored_chunks(arr._source_data)
+            if unit is None:
+                continue
+            spatial_unit = Coordinate(unit[len(unit) - dims :])
+            vs = arr.voxel_size
+            rel = self.write_roi.offset - arr.roi.offset
+            for label, val in (
+                ("write_size", self.write_size),
+                ("relative offset", rel),
+            ):
+                bad_vs = [d for d in range(dims) if val[d] % vs[d] != 0]
+                if bad_vs:
+                    raise ValueError(
+                        f"{self.task_name}: {label} {tuple(val)} for {ds.store} is not "
+                        f"an exact multiple of voxel_size {tuple(vs)} on axes {bad_vs}."
+                    )
+            block_vox = self.write_size / vs
+            off_vox = rel / vs
+            bad_size = [d for d in range(dims) if block_vox[d] % spatial_unit[d] != 0]
+            bad_off = [d for d in range(dims) if off_vox[d] % spatial_unit[d] != 0]
+            if bad_size or bad_off:
+                what = (
+                    "shards"
+                    if getattr(arr._source_data, "shards", None) is not None
+                    else "chunks"
+                )
+                unit_world = spatial_unit * vs
+                shifted = self.write_roi.shift(-arr.roi.offset)
+                shrink_roi = shifted.snap_to_grid(unit_world, "shrink").shift(
+                    arr.roi.offset
+                )
+                grow_roi = shifted.snap_to_grid(unit_world, "grow").shift(
+                    arr.roi.offset
+                )
+                details = []
+                if bad_size:
+                    details.append(
+                        f"block size {tuple(block_vox)} is not a whole multiple of "
+                        f"{what} {tuple(spatial_unit)} on axes {bad_size}"
+                    )
+                if bad_off:
+                    details.append(
+                        f"relative offset {tuple(off_vox)} is off the {what[:-1]} "
+                        f"grid {tuple(spatial_unit)} on axes {bad_off}"
+                    )
+                raise ValueError(
+                    f"{self.task_name}: blocks do not align to the {what} of "
+                    f"{ds.store} ({what}={tuple(spatial_unit)} voxels, "
+                    f"block={tuple(block_vox)} voxels, "
+                    f"relative_offset={tuple(off_vox)} voxels): "
+                    f"{'; '.join(details)}. "
+                    f"Aligned ROI suggestions in array frame: "
+                    f"shrink={shrink_roi}, grow={grow_roi}."
+                )
+
     def drop_artifacts(self):
         """
         A helper function to reset anything produced by a task
@@ -394,6 +467,7 @@ class BlockwiseTask(StrictBaseModel, ABC):
 
         self.meta_dir.mkdir(parents=True, exist_ok=True)
         self.init()
+        self.check_output_block_grids()
 
         context = self.context_size
         if not isinstance(context, Coordinate):
