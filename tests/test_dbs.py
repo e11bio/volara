@@ -670,3 +670,42 @@ def test_csr_extra_fields_are_written_and_read_beside_the_graph(tmp_path):
     # dropping the graph leaves them alone
     db.drop()
     assert not path.exists() and (tmp_path / "model-a" / "meta.json").exists()
+
+
+def test_csr_extra_edge_fields_report_paths_and_bytes(tmp_path):
+    """REGRESSION (#124): an edge attribute in an ``extra_fields`` directory must
+    report its stored files and non-zero bytes through ``edge_attr(name)``."""
+    import numpy as np
+    from funlib.persistence.graphs import CSRGraphDataBase
+
+    from volara.dbs import CSR
+
+    path = tmp_path / "rag.csr"
+    extra_dir = tmp_path / "extra"
+    ids = np.array([1, 2], dtype=np.uint64)
+    CSRGraphDataBase.from_arrays(
+        path,
+        ids,
+        {"position": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])},
+        np.array([1], dtype=np.uint64),
+        np.array([2], dtype=np.uint64),
+        {"adj_weight": np.array([0.5], dtype=np.float32)},
+        cell_size=10.0,
+    ).close()
+
+    db = CSR(path=path, edge_attrs={"new_score": "float"}, extra_fields=extra_dir)
+    g = db.open("r+")
+    g.write_edge_arrays(
+        np.array([1], dtype=np.uint64),
+        np.array([2], dtype=np.uint64),
+        new_score=np.array([0.75], dtype=np.float64),
+    )
+    g.close()
+
+    part = db.edge_attr("new_score")
+    assert part.paths is not None and len(part.paths) > 0
+    assert (part.bytes or 0) > 0
+
+    part.drop()
+    assert part.paths == []
+    assert part.bytes == 0

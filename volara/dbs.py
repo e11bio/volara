@@ -536,8 +536,8 @@ class CSR(DB):
     (:meth:`funlib.persistence.graphs.CSRGraphDataBase.part_paths`); volara
     asks it and keeps no copy of the layout. In short: ``nodes`` holds the
     ids, the positions and the graph's own metadata; ``edges`` holds the
-    adjacency; each attribute is one array of its own, in the graph or, for a
-    node attribute of `extra_fields`, in its directory.
+    adjacency; each attribute is one array of its own, in the graph or, for an
+    attribute of `extra_fields`, in its directory.
 
     Once a task has finished writing, the parts are every file of the graph:
     ``nodes()``, ``edges()``, ``node_attr(a)`` for every node attribute and
@@ -550,7 +550,7 @@ class CSR(DB):
 
     `paths` and `bytes` of the whole database are the directory `path`. The
     directories of `extra_fields` are not included, as `drop` leaves them
-    alone: each attribute they hold is a ``node_attr`` part.
+    alone: each attribute they hold is a ``node_attr`` or ``edge_attr`` part.
 
     **Dropping one attribute** (``node_attr(a).drop()``,
     ``edge_attr(a).drop()``) leaves the nodes, the edges and every other
@@ -558,7 +558,7 @@ class CSR(DB):
     array is written again with every value missing (NaN, or 0 for an integer
     or a bool) and keeps its size, so its `bytes` stay what they were. That
     rewrite is a rebuild of the graph's arrays, with the cost of the one that
-    ends a task. A node attribute in a directory of `extra_fields` is really
+    ends a task. An attribute in a directory of `extra_fields` is really
     removed, array and declaration; the last attribute of a directory leaves
     it empty. Its `bytes` are then ``0``.
     """
@@ -582,16 +582,16 @@ class CSR(DB):
 
     extra_fields: list[PydanticUPath] | None = None
     """
-    One directory, or a list of several, of node attributes kept outside the graph's
-    own directory (the ``extra_fields`` of
+    One directory, or a list of several, of node or edge attributes kept outside
+    the graph's own directory (the ``extra_fields`` of
     :class:`funlib.persistence.graphs.CSRGraphDataBase`): where a model's
-    per-node output, such as an embedding, is written without changing the
-    graph. Every attribute the directories hold is read like a stored one,
-    with the type its directory records. Opened with ``"r+"``, the first write
-    of a new name creates the attribute from the array written, and the graph
-    itself is read-only: only extra attributes are written through such a
-    handle. The directories belong to a graph that exists, so ``"w"`` is
-    refused. Local paths only, as for `path`.
+    per-node or per-edge output is written without changing the graph. Every
+    attribute the directories hold is read like a stored one, with the type its
+    directory records. Opened with ``"r+"``, the first write of a new name
+    creates the attribute from the array written, and the graph itself is
+    read-only: only extra attributes are written through such a handle. The
+    directories belong to a graph that exists, so ``"w"`` is refused. Local
+    paths only, as for `path`.
     """
 
     bulk_only: ClassVar[bool] = True
@@ -634,6 +634,7 @@ class CSR(DB):
                 folder
                 for folder in extra
                 if CSRGraphDataBase.stored_extra_fields(folder)
+                or CSRGraphDataBase.stored_extra_edge_fields(folder)
             ]
         return CSRGraphDataBase(self.local, mode=mode, extra_fields=extra or None)
 
@@ -649,8 +650,9 @@ class CSR(DB):
         and the ones configured here. A read mode opens whatever is stored:
         the attributes configured here must be in the store, the default ones
         (``size``, ``filtered``, ``distance``) need not be, so a store that
-        volara did not write opens too. With `extra_fields`, a configured
-        node attribute the graph does not store names an extra attribute.
+        volara did not write opens too. With `extra_fields`, a configured node
+        or edge attribute the graph does not store names an extra attribute
+        (created in an extra directory on ``"r+"``).
         """
         node_attrs, edge_attrs = self.graph_attrs
         stored = self._provider() if mode != "w" else None
